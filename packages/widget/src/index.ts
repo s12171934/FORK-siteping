@@ -15,6 +15,8 @@ export type {
   FeedbackResponse,
   FeedbackStatus,
   FeedbackType,
+  MarkerPlacement,
+  MarkerStatus,
   PageScope,
   RectData,
   ScreenshotRegion,

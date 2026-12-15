@@ -1520,6 +1520,79 @@ describe("MarkerManager", () => {
   });
 
   // -------------------------------------------------------------------------
+  // markers:status
+  // -------------------------------------------------------------------------
+
+  describe("markers:status", () => {
+    it("reports each annotation's placement after render", () => {
+      const statuses: unknown[] = [];
+      bus.on("markers:status", (s) => statuses.push(s));
+      markers.render([makeFeedback({ id: "fb-s1" })]);
+      expect(statuses).toEqual([
+        [{ feedbackId: "fb-s1", annotationId: "ann-1", annotationIndex: 0, placement: "placed" }],
+      ]);
+    });
+
+    it("reports missing for an anchor that does not resolve", () => {
+      const statuses: Array<Array<{ placement: string }>> = [];
+      bus.on("markers:status", (s) => statuses.push(s));
+      mockState.returnNull = true;
+      markers.render([makeFeedback({ id: "fb-s2" })]);
+      expect(statuses.at(-1)?.[0]?.placement).toBe("missing");
+    });
+
+    it("fires on a transition only — placed → missing → placed — not on every reposition", () => {
+      vi.useFakeTimers();
+      const statuses: Array<Array<{ placement: string }>> = [];
+      bus.on("markers:status", (s) => statuses.push(s));
+      markers.render([makeFeedback({ id: "fb-s3" })]);
+      expect(statuses).toHaveLength(1);
+
+      // Unchanged layout: no new emission.
+      window.dispatchEvent(new Event("resize"));
+      vi.advanceTimersByTime(400);
+      expect(statuses).toHaveLength(1);
+
+      // Anchor removed from the DOM.
+      mockState.element?.remove();
+      mockState.element = null;
+      mockState.returnNull = true;
+      window.dispatchEvent(new Event("resize"));
+      vi.advanceTimersByTime(400);
+      expect(statuses).toHaveLength(2);
+      expect(statuses[1]?.[0]?.placement).toBe("missing");
+
+      // Anchor back (resize voids the hidden-anchor back-off).
+      mockState.returnNull = false;
+      window.dispatchEvent(new Event("resize"));
+      vi.advanceTimersByTime(400);
+      expect(statuses).toHaveLength(3);
+      expect(statuses[2]?.[0]?.placement).toBe("placed");
+      vi.useRealTimers();
+    });
+
+    it("reports hidden for an anchor on the page with no box", () => {
+      const el = document.createElement("div");
+      document.body.appendChild(el);
+      mockState.elementQueue = [el];
+      mockState.rectQueue = [{ x: 0, y: 0, w: 0, h: 0 }];
+      const statuses: Array<Array<{ placement: string }>> = [];
+      bus.on("markers:status", (s) => statuses.push(s));
+      markers.render([makeFeedback({ id: "fb-s4" })]);
+      expect(statuses.at(-1)?.[0]?.placement).toBe("hidden");
+      el.remove();
+    });
+
+    it("emits an empty list when the feedbacks are cleared", () => {
+      const statuses: unknown[][] = [];
+      bus.on("markers:status", (s) => statuses.push(s));
+      markers.render([makeFeedback({ id: "fb-s5" })]);
+      markers.render([]);
+      expect(statuses.at(-1)).toEqual([]);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // scheduleReposition
   // -------------------------------------------------------------------------
 

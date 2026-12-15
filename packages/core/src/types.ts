@@ -209,6 +209,16 @@ export interface SitepingBaseConfig {
    */
   forceShow?: boolean | undefined;
   /**
+   * Restore an annotation that recorded a `data-feedback-anchor` key through
+   * that key only. When no element on the page carries the key any more, the
+   * annotation is orphaned — its pin hides and `markers:status` reports it
+   * `missing` — instead of falling back to the selector, XPath and text scan,
+   * which can pin a look-alike element (another box with the same class and
+   * similar text). Annotations without a key resolve as before.
+   * Defaults to false.
+   */
+  strictAnchorKey?: boolean | undefined;
+  /**
    * Minimum viewport width (px) at or above which the widget renders. Below it,
    * the widget is skipped and `onSkip("mobile")` fires. Defaults to `0`: the
    * widget renders at every width, and phones get a compact layout (bottom
@@ -583,6 +593,29 @@ export interface SitepingPublicEvents {
   "annotation:start": [];
   /** The user finished drawing an annotation. */
   "annotation:end": [];
+  /**
+   * Where each annotation of the page's feedbacks stands — one entry per
+   * annotation. Emitted after the markers are placed and again only when
+   * the list changes (an anchor removed from or added back to the DOM, a
+   * feedback added or deleted), so a listener sees transitions, not ticks.
+   */
+  "markers:status": [MarkerStatus[]];
+}
+
+/**
+ * Placement of one annotation's marker: `placed` — pinned on its anchor;
+ * `hidden` — the anchor is on the page but has no box (display:none,
+ * visibility:hidden), so the pin is hidden; `missing` — no anchor resolves.
+ */
+export type MarkerPlacement = "placed" | "hidden" | "missing";
+
+/** One annotation's entry in the `markers:status` event. */
+export interface MarkerStatus {
+  feedbackId: string;
+  annotationId: string;
+  /** Index of the annotation within `FeedbackResponse.annotations`. */
+  annotationIndex: number;
+  placement: MarkerPlacement;
 }
 
 // ---------------------------------------------------------------------------

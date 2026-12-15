@@ -82,6 +82,8 @@ export type {
   FeedbackStatus,
   FeedbackType,
   FeedbackUpdateInput,
+  MarkerPlacement,
+  MarkerStatus,
   NetworkDiagnosticEntry,
   OpenFeedbackStatus,
   PageScope,

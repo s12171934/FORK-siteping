@@ -94,6 +94,15 @@ export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
 
 export type FeedbackType = (typeof FEEDBACK_TYPES)[number];
 
+export type MarkerPlacement = "hidden" | "missing" | "placed";
+
+export interface MarkerStatus {
+    annotationId: string;
+    annotationIndex: number;
+    feedbackId: string;
+    placement: MarkerPlacement;
+}
+
 export interface PageScope {
     url: string;
     urlPattern: null | string;
@@ -185,6 +194,9 @@ export interface SitepingPublicEvents {
     ];
     "feedback:error": [
         Error
+    ];
+    "markers:status": [
+        MarkerStatus[]
     ];
     "comment:added": [
         CommentResponse
@@ -633,6 +645,7 @@ interface SitepingBaseConfig {
     scopeAnnotationsByUrl?: boolean | undefined;
     showAnnotationsToggle?: boolean | undefined;
     showClosedMarkers?: boolean | undefined;
+    strictAnchorKey?: boolean | undefined;
     theme?: SitepingTheme | undefined;
     watchNavigation?: boolean | undefined;
 }

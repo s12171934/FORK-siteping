@@ -1,3 +1,4 @@
+import type { MarkerPlacement, MarkerStatus } from "@siteping/core";
 import {
   type AnchorData,
   type FeedbackResponse,
@@ -274,6 +275,10 @@ function clusterBase(cluster: Cluster): MarkerPos | undefined {
 /** Whether a marker is on the page — an unresolved anchor's marker stays `display:none`. */
 const isShown = (marker: HTMLElement): boolean => marker.style.display !== "none";
 
+/** Placement of a resolved (or not) annotation: pinned, anchor on the page with no box, or no anchor. */
+const placementOf = (resolved: Pick<ResolvedAnnotation, "element" | "rect"> | null): MarkerPlacement =>
+  !resolved ? "missing" : isPinnable(resolved) ? "placed" : "hidden";
+
 /**
  * Play a marker animation through the Web Animations API. Markers live in the
  * page's DOM, outside the Shadow root whose stylesheet defines the widget's
@@ -303,6 +308,13 @@ const FAN_SPACING = 32;
  */
 export class MarkerManager {
   private container: HTMLElement;
+  /** Per-annotation placement (`feedbackId:index`), reported through `markers:status`. */
+  private placement = new Map<string, MarkerPlacement>();
+  /** Serialized last `markers:status` payload — the event fires only when it changes. */
+  private lastStatusKey = "";
+  /** `SitepingConfig.strictAnchorKey` — a keyed anchor resolves through its key only. */
+  private readonly strictAnchorKey: boolean;
+  private readonly resolveOptions: { strictAnchorKey: boolean };
   private entries: MarkerEntry[] = [];
   private highlightElements: HTMLElement[] = [];
   private pinnedFeedback: FeedbackResponse | null = null;
@@ -355,7 +367,10 @@ export class MarkerManager {
     private readonly bus: EventBus<WidgetEvents>,
     private readonly t: TFunction,
     private readonly liveRegion: HTMLElement | null = null,
+    options: { strictAnchorKey?: boolean | undefined } = {},
   ) {
+    this.strictAnchorKey = options.strictAnchorKey === true;
+    this.resolveOptions = { strictAnchorKey: this.strictAnchorKey };
     this.container = el("div", {
       style: `position:absolute;top:0;left:0;pointer-events:none;z-index:${Z_INDEX_MAX - 1};`,
     });
@@ -511,7 +526,10 @@ export class MarkerManager {
           resolved = null;
         } else {
           scanBudget.starved = false;
-          resolved = resolveAnnotation(toAnchorData(annotation), toRectData(annotation), { scanBudget });
+          resolved = resolveAnnotation(toAnchorData(annotation), toRectData(annotation), {
+            scanBudget,
+            strictAnchorKey: this.strictAnchorKey,
+          });
           if (scanBudget.starved) {
             // Selector-only answer under an exhausted budget — may be worse
             // than what the sweep would find; never cache it, retry next tick.
@@ -529,6 +547,7 @@ export class MarkerManager {
         }
 
         const wasVisible = markerEl.style.display !== "none";
+        this.placement.set(cacheKey, placementOf(resolved));
         if (!resolved || !isPinnable(resolved)) {
           if (wasVisible) visibilityChanged = true;
           markerEl.style.display = "none";
@@ -552,8 +571,13 @@ export class MarkerManager {
       if (!validKeys.has(key)) this.hiddenRecheckAt.delete(key);
     }
 
+    for (const key of this.placement.keys()) {
+      if (!validKeys.has(key)) this.placement.delete(key);
+    }
+
     if (visibilityChanged || regroup) this.buildClusters();
     if (visibilityChanged) this.bus.emit("markers:placed");
+    this.emitMarkerStatus();
     this.applyClusterPositions();
 
     // Re-render the pinned highlight rectangle so it tracks the layout after
@@ -591,6 +615,29 @@ export class MarkerManager {
     this.bus.emit("markers:changed", openCount);
   }
 
+  /**
+   * Emit `markers:status` — every annotation's placement — only when the
+   * list changed since the last emission (a pin placed, hidden or lost, a
+   * feedback added or removed). The `""` sentinel makes the first call emit.
+   */
+  private emitMarkerStatus(): void {
+    const status: MarkerStatus[] = [];
+    for (const entry of this.entries) {
+      entry.feedback.annotations.forEach((annotation, i) => {
+        status.push({
+          feedbackId: entry.feedback.id,
+          annotationId: annotation.id,
+          annotationIndex: i,
+          placement: this.placement.get(`${entry.feedback.id}:${i}`) ?? "missing",
+        });
+      });
+    }
+    const key = JSON.stringify(status);
+    if (key === this.lastStatusKey) return;
+    this.lastStatusKey = key;
+    this.bus.emit("markers:status", status);
+  }
+
   render(feedbacks: FeedbackResponse[]): void {
     this.clear();
     feedbacks.forEach((feedback, i) => {
@@ -609,6 +656,7 @@ export class MarkerManager {
     }
     this.emitMarkersChanged();
     this.bus.emit("markers:placed");
+    this.emitMarkerStatus();
   }
 
   addFeedback(feedback: FeedbackResponse, index: number): void {
@@ -628,12 +676,14 @@ export class MarkerManager {
     this.buildClusters();
     this.emitMarkersChanged();
     this.bus.emit("markers:placed");
+    this.emitMarkerStatus();
   }
 
   private buildEntry(feedback: FeedbackResponse, index: number): MarkerEntry {
     const entry: MarkerEntry = { feedback, elements: [], positions: [] };
-    for (const annotation of feedback.annotations) {
-      const found = resolveAnnotation(toAnchorData(annotation), toRectData(annotation));
+    for (const [i, annotation] of feedback.annotations.entries()) {
+      const found = resolveAnnotation(toAnchorData(annotation), toRectData(annotation), this.resolveOptions);
+      this.placement.set(`${feedback.id}:${i}`, placementOf(found));
       const resolved = found && isPinnable(found) ? found : null;
       const pos = resolved
         ? markerPosition(resolved.rect, isFixedOnScreen(resolved.element))
@@ -1027,7 +1077,7 @@ export class MarkerManager {
   showHighlight(feedback: FeedbackResponse, fade = true): void {
     this.removeHighlightElements();
     for (const annotation of feedback.annotations) {
-      const resolved = resolveAnnotation(toAnchorData(annotation), toRectData(annotation));
+      const resolved = resolveAnnotation(toAnchorData(annotation), toRectData(annotation), this.resolveOptions);
       if (!resolved || !isPinnable(resolved)) continue;
 
       const typeColor = getTypeColor(feedback.type, this.colors);
@@ -1096,6 +1146,7 @@ export class MarkerManager {
     this.entries = [];
     this.clusters = [];
     this.anchorCache.clear();
+    this.placement.clear();
   }
 
   destroy(): void {

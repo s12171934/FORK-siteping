@@ -1,4 +1,4 @@
-import type { CommentResponse, FeedbackResponse, SitepingUnsubscribe } from "@siteping/core";
+import type { CommentResponse, FeedbackResponse, MarkerStatus, SitepingUnsubscribe } from "@siteping/core";
 import type { AnnotationComplete } from "./annotator.js";
 
 /** Listener signature for a single key of an `EventBus` event map. */
@@ -65,6 +65,8 @@ export interface WidgetEvents {
   "markers:changed": [number];
   /** Internal-only: a pin was placed or lost on the page — see `MarkerManager.isLost`. */
   "markers:placed": [];
+  /** Every annotation's placement on the page, emitted only when it changes — bridged to the public `markers:status`. */
+  "markers:status": [MarkerStatus[]];
   "annotation:start": [];
   "annotation:end": [];
   "annotation:complete": [AnnotationComplete];

@@ -333,6 +333,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
     "panel:close": () => bus.on("close", () => publish("panel:close")),
     "annotation:start": () => bus.on("annotation:start", () => publish("annotation:start")),
     "annotation:end": () => bus.on("annotation:end", () => publish("annotation:end")),
+    "markers:status": () => bus.on("markers:status", (status) => publish("markers:status", status)),
   };
   for (const wire of Object.values(publicBridges)) wire();
 
@@ -425,7 +426,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
 
   // Components outside Shadow DOM
   const tooltip = new Tooltip(colors, locale);
-  const markers = new MarkerManager(colors, tooltip, bus, t, liveRegion);
+  const markers = new MarkerManager(colors, tooltip, bus, t, liveRegion, { strictAnchorKey: config.strictAnchorKey });
 
   // Components inside Shadow DOM
   const fab = new Fab(shadow, config, bus, t);

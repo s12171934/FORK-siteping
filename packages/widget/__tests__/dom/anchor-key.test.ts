@@ -195,3 +195,48 @@ describe("resolveAnchor — anchorKey strategy", () => {
     expect(resolution).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// strictAnchorKey — a keyed anchor whose key is gone is orphaned
+// ---------------------------------------------------------------------------
+
+describe("resolveAnchor — strictAnchorKey", () => {
+  afterEach(() => {
+    clearBody();
+  });
+
+  function box(key: string | null, text: string): HTMLElement {
+    const el = document.createElement("div");
+    el.className = "dyn-box";
+    if (key) el.setAttribute("data-feedback-anchor", key);
+    el.textContent = text;
+    document.body.appendChild(el);
+    return el;
+  }
+
+  it("falls back to a look-alike without the option, returns null with it", () => {
+    const keyed = box("dyn-keyed", "환불 정책 요약 문구입니다.");
+    box(null, "환불 정책 요약 문구가 들어간 다른 상자입니다.");
+    const anchor = generateAnchor(keyed);
+    keyed.remove();
+
+    expect(resolveAnchor(anchor)?.element).toBeDefined();
+    expect(resolveAnchor(anchor, { strictAnchorKey: true })).toBeNull();
+  });
+
+  it("still resolves through the key when the keyed element is back", () => {
+    const keyed = box("dyn-keyed", "환불 정책 요약 문구입니다.");
+    const anchor = generateAnchor(keyed);
+    keyed.remove();
+    const again = box("dyn-keyed", "환불 정책 요약 문구입니다.");
+
+    expect(resolveAnchor(anchor, { strictAnchorKey: true })?.element).toBe(again);
+  });
+
+  it("leaves anchors without a key unchanged", () => {
+    const plain = box(null, "키 없는 상자");
+    const anchor = generateAnchor(plain);
+
+    expect(resolveAnchor(anchor, { strictAnchorKey: true })?.element).toBe(plain);
+  });
+});

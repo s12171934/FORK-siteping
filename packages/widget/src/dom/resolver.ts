@@ -50,6 +50,8 @@ export interface ScanBudget {
 
 export interface ResolveOptions {
   scanBudget?: ScanBudget;
+  /** An anchor with an `anchorKey` resolves only when an element carries that key (`SitepingConfig.strictAnchorKey`). */
+  strictAnchorKey?: boolean;
 }
 
 /**
@@ -215,6 +217,7 @@ function buildSignals(anchor: AnchorData): AnchorSignals {
 export function resolveAnchor(anchor: AnchorData, options?: ResolveOptions): AnchorResolution | null {
   const signals = buildSignals(anchor);
   const { pool, treeRoots } = gatherSelectorCandidates(anchor);
+  if (options?.strictAnchorKey && anchor.anchorKey && ![...pool.values()].includes("anchorKey")) return null;
 
   const scored: ScoredCandidate[] = [];
   for (const [element, strategy] of pool) {
