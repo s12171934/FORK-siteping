@@ -2036,6 +2036,19 @@ describe("Annotator with inspectOnHover", () => {
     await vi.waitFor(() => expect(generateAnchor).toHaveBeenCalledWith(target));
   });
 
+  it("after a cancelled form, highlights the clicked element again", async () => {
+    popupMocks.nextResult = null; // the form is cancelled
+    const shown = popupMocks.showCount;
+    bus.emit("annotation:start");
+    const overlay = findOverlay()!;
+    // No mousemove first: the press alone records where the pointer is.
+    overlay.dispatchEvent(new MouseEvent("mousedown", { clientX: 30, clientY: 30, bubbles: true }));
+    overlay.dispatchEvent(new MouseEvent("mouseup", { clientX: 30, clientY: 30, bubbles: true }));
+    await vi.waitFor(() => expect(popupMocks.showCount).toBe(shown + 1));
+    await vi.waitFor(() => expect(inspectorHost()!.style.display).toBe("block"));
+    expect(annotator.active).toBe(true);
+  });
+
   it("reports the session through active, and cancel() is a no-op when idle", () => {
     expect(annotator.active).toBe(false);
     expect(() => annotator.cancel()).not.toThrow();

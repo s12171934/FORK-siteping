@@ -543,6 +543,9 @@ export class Annotator {
   }
 
   private onMouseDown = (e: MouseEvent): void => {
+    // A press is a pointer position too (a pen or a synthetic click may send
+    // no mousemove first): back from a cancelled form, the highlight returns there.
+    if (this.inspector) this.hoverPoint = { x: e.clientX, y: e.clientY };
     this.startDrawing(e.clientX, e.clientY);
   };
 
