@@ -28,6 +28,7 @@ import {
 } from "./host-isolation.js";
 import { createT, loadLocale, type TFunction } from "./i18n/index.js";
 import { getIdentity, saveIdentity } from "./identity.js";
+import { ElementInspector } from "./inspector.js";
 import { MarkerManager } from "./markers.js";
 import { ownFeedback } from "./own-feedback.js";
 import { type MarkerFilter, markerQuery, pageMarkers } from "./page-markers.js";
@@ -88,6 +89,9 @@ function skippedInstance(): SitepingInstance {
     startAnnotation: () => false,
     cancelAnnotation: noop,
     setMarkersVisible: noop,
+    anchorElement: () => null,
+    inspect: noop,
+    commentOn: () => Promise.resolve(false),
     on: () => noop,
     off: noop,
   };
@@ -429,7 +433,12 @@ export function launch(config: SitepingConfig): SitepingInstance {
 
   // Components outside Shadow DOM
   const tooltip = new Tooltip(colors, locale);
-  const markers = new MarkerManager(colors, tooltip, bus, t, liveRegion, { strictAnchorKey: config.strictAnchorKey });
+  const markers = new MarkerManager(colors, tooltip, bus, t, liveRegion, {
+    strictAnchorKey: config.strictAnchorKey,
+    pinLabel: config.pinLabel,
+  });
+  // Host-driven outline (`inspect()`), mounted on first use.
+  let hostInspector: ElementInspector | null = null;
 
   // Components inside Shadow DOM
   // `showFab: false` — the host drives the widget through the instance methods.
@@ -499,7 +508,8 @@ export function launch(config: SitepingConfig): SitepingInstance {
   // (saves first-paint gzip), but it's already warming up by the time the
   // user is likely to click. Falls back to setTimeout in browsers without
   // requestIdleCallback (Safari before 17).
-  if (typeof window !== "undefined") {
+  const panelEnabled = config.showPanel !== false;
+  if (typeof window !== "undefined" && panelEnabled) {
     const prefetch = () => {
       if (!destroyed) void loadPanel();
     };
@@ -515,7 +525,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
   // initial emit can't be replayed.
   let pendingOpen = false;
   const unsubToggle = bus.on("panel:toggle", (open) => {
-    if (panelInstance) return; // Real Panel already handles subsequent toggles
+    if (panelInstance || !panelEnabled) return; // Real Panel already handles subsequent toggles
     if (open) {
       pendingOpen = true;
       loadPanel()
@@ -532,13 +542,10 @@ export function launch(config: SitepingConfig): SitepingInstance {
   if (config.enableScreenshot) {
     console.warn("[siteping] enableScreenshot is ignored: this build ships without screenshot capture.");
   }
-  const annotator = new Annotator(
-    colors,
-    bus,
-    t,
-    () => focusTracker.getLastPageFocus(),
-    config.elementInspector ?? false,
-  );
+  const annotator = new Annotator(colors, bus, t, () => focusTracker.getLastPageFocus(), {
+    inspectOnHover: config.elementInspector,
+    commentOnly: config.commentOnly,
+  });
 
   let onContextMenu: ((e: MouseEvent) => void) | null = null;
   if (config.enableRightClickComment) {
@@ -890,6 +897,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
       unsubAnnotation();
       unsubToggle();
       fab?.destroy();
+      hostInspector?.destroy();
       panelInstance?.destroy();
       annotator.destroy();
       markers.destroy();
@@ -939,6 +947,24 @@ export function launch(config: SitepingConfig): SitepingInstance {
     },
     cancelAnnotation: () => annotator.cancel(),
     setMarkersVisible: (visible: boolean) => bus.emit("annotations:toggle", visible),
+    anchorElement: (feedbackId: string) => markers.anchorElement(feedbackId),
+    inspect: (element: Element | null) => {
+      if (!element) {
+        hostInspector?.hide();
+        return;
+      }
+      if (!hostInspector) {
+        hostInspector = new ElementInspector();
+        hostInspector.mount(document.body);
+      }
+      const box = element.getBoundingClientRect();
+      if (box.bottom < 0 || box.top > window.innerHeight || box.right < 0 || box.left > window.innerWidth) {
+        element.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+      hostInspector.show(element);
+    },
+    commentOn: (element: Element) =>
+      element instanceof HTMLElement ? annotator.commentOn(element) : Promise.resolve(false),
   };
 
   // Reference counting (#366): every launch() returns its own handle over the
@@ -976,6 +1002,11 @@ export function launch(config: SitepingConfig): SitepingInstance {
       setMarkersVisible: (visible: boolean) => {
         if (live) self.setMarkersVisible(visible);
       },
+      anchorElement: (feedbackId: string) => (live ? self.anchorElement(feedbackId) : null),
+      inspect: (element: Element | null) => {
+        if (live) self.inspect(element);
+      },
+      commentOn: (element: Element) => (live ? self.commentOn(element) : Promise.resolve(false)),
       // Once released, the handle's bus no longer receives events.
       on: <K extends keyof SitepingPublicEvents>(event: K, listener: SitepingPublicEventListener<K>) =>
         publicBus.on(event, listener),

@@ -1593,6 +1593,65 @@ describe("MarkerManager", () => {
   });
 
   // -------------------------------------------------------------------------
+  // pinLabel: "count"
+  // -------------------------------------------------------------------------
+
+  describe('pinLabel: "count"', () => {
+    function shown(m: MarkerManager): HTMLElement[] {
+      void m;
+      return Array.from(document.querySelectorAll<HTMLElement>("#siteping-markers > [data-feedback-id]")).filter(
+        (el) => el.style.display !== "none",
+      );
+    }
+
+    it("folds the pins of one element into one pin labelled with the comment count", () => {
+      markers.destroy();
+      markers = new MarkerManager(colors, tooltip, bus, t, null, { pinLabel: "count" });
+      const other = document.createElement("p");
+      document.body.appendChild(other);
+      // Two feedbacks on the shared mock element, one on `other`.
+      mockState.elementQueue = [mockState.element ?? document.body, mockState.element ?? document.body, other];
+      // The third pin far from the others, so no cluster badge joins its label.
+      mockState.rectQueue = [
+        { x: 100, y: 100, w: 200, h: 100 },
+        { x: 100, y: 100, w: 200, h: 100 },
+        { x: 600, y: 600, w: 200, h: 100 },
+      ];
+      markers.render([makeFeedback({ id: "c1" }), makeFeedback({ id: "c2" }), makeFeedback({ id: "c3" })]);
+      const pins = shown(markers);
+      expect(pins.map((p) => p.textContent)).toEqual(["2", "1"]);
+      // Folded pins still report as placed.
+      expect(markers.anchorElement("c2")).not.toBeNull();
+      other.remove();
+    });
+
+    it("numbers pins by list order by default", () => {
+      const a = document.createElement("p");
+      document.body.appendChild(a);
+      mockState.elementQueue = [a, a];
+      mockState.rectQueue = [
+        { x: 100, y: 100, w: 200, h: 100 },
+        { x: 600, y: 600, w: 200, h: 100 },
+      ];
+      markers.render([makeFeedback({ id: "i1" }), makeFeedback({ id: "i2" })]);
+      expect(shown(markers).map((p) => p.textContent)).toEqual(["1", "2"]);
+      a.remove();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // anchorElement
+  // -------------------------------------------------------------------------
+
+  describe("anchorElement", () => {
+    it("returns the resolved element, or null for an unknown feedback", () => {
+      markers.render([makeFeedback({ id: "ae1" })]);
+      expect(markers.anchorElement("ae1")).toBe(mockState.element);
+      expect(markers.anchorElement("nope")).toBeNull();
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // scheduleReposition
   // -------------------------------------------------------------------------
 

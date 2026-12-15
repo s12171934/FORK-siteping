@@ -115,6 +115,8 @@ export class Popup {
   constructor(
     private readonly colors: ThemeColors,
     private readonly t: TFunction,
+    /** Only the comment text: no category tiles; a comment is filed as "other". */
+    private readonly commentOnly = false,
   ) {
     this.root = el("div", {
       style: /* css */ `
@@ -294,6 +296,7 @@ export class Popup {
     btnRow.appendChild(this.cancelBtn);
     btnRow.appendChild(this.submitBtn);
 
+    if (this.commentOnly) this.typeRow.style.display = "none";
     this.root.appendChild(this.typeRow);
     this.root.appendChild(this.textarea);
     this.root.appendChild(this.hint);
@@ -440,7 +443,7 @@ export class Popup {
         this.showFrame = null;
         this.root.style.opacity = "1";
         this.root.style.transform = "none";
-        (touch ? this.typeRow.querySelector("button") : this.textarea)?.focus();
+        (touch && !this.commentOnly ? this.typeRow.querySelector("button") : this.textarea)?.focus();
       });
     });
   }

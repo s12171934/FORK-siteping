@@ -50,8 +50,15 @@ const annotatorCapture: {
   bus: { emit: (event: string, ...args: unknown[]) => void } | null;
   startInstantAnnotation: ReturnType<typeof vi.fn>;
   cancel: ReturnType<typeof vi.fn>;
+  commentOn: ReturnType<typeof vi.fn>;
   active: boolean;
-} = { bus: null, startInstantAnnotation: vi.fn().mockResolvedValue(undefined), cancel: vi.fn(), active: false };
+} = {
+  bus: null,
+  startInstantAnnotation: vi.fn().mockResolvedValue(undefined),
+  cancel: vi.fn(),
+  commentOn: vi.fn().mockResolvedValue(false),
+  active: false,
+};
 
 vi.mock(new URL("../../src/annotator.js", import.meta.url).pathname, () => ({
   Annotator: vi.fn(function (
@@ -70,6 +77,7 @@ vi.mock(new URL("../../src/annotator.js", import.meta.url).pathname, () => ({
       startInstantAnnotation: annotatorCapture.startInstantAnnotation,
       isBusy: false,
       cancel: annotatorCapture.cancel,
+      commentOn: annotatorCapture.commentOn,
       get active() {
         return annotatorCapture.active;
       },
@@ -85,6 +93,7 @@ vi.mock("../../src/markers.js", () => ({
       pinHighlight: vi.fn(),
       addFeedback: vi.fn(),
       destroy: vi.fn(),
+      anchorElement: vi.fn(() => null),
       count: 0,
     };
   }),
@@ -766,6 +775,37 @@ describe("launch", () => {
       instance.setMarkersVisible(false);
       instance.setMarkersVisible(true);
       expect(toggles).toEqual([false, true]);
+      instance.destroy();
+    });
+
+    it("inspect() outlines an element and clears with null; anchorElement / commentOn reach the parts", async () => {
+      const instance = launch({ ...defaultConfig(), showFab: false });
+      const el = document.createElement("div");
+      document.body.appendChild(el);
+      instance.inspect(el);
+      const host = Array.from(document.body.children).find(
+        (n) => n.getAttribute("data-siteping-ignore") === "true" && n.getAttribute("aria-hidden") === "true",
+      ) as HTMLElement;
+      expect(host.style.display).toBe("block");
+      instance.inspect(null);
+      expect(host.style.display).toBe("none");
+      expect(instance.anchorElement("unknown")).toBeNull();
+      annotatorCapture.commentOn.mockResolvedValueOnce(true);
+      await expect(instance.commentOn(el)).resolves.toBe(true);
+      expect(annotatorCapture.commentOn).toHaveBeenCalledWith(el);
+      instance.destroy();
+      expect(host.isConnected).toBe(false);
+      el.remove();
+    });
+
+    it("showPanel: false never loads the panel, even on open()", async () => {
+      const instance = launch({ ...defaultConfig(), showFab: false, showPanel: false });
+      const onOpen = vi.fn();
+      instance.on("panel:open", onOpen);
+      instance.open();
+      await new Promise((r) => setTimeout(r, 20));
+      const shadow = document.querySelector("siteping-widget")!.shadowRoot!;
+      expect(shadow.querySelector(".sp-panel")).toBeNull();
       instance.destroy();
     });
 

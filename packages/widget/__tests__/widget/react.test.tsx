@@ -48,6 +48,9 @@ beforeEach(() => {
       startAnnotation: vi.fn(() => true),
       cancelAnnotation: vi.fn(),
       setMarkersVisible: vi.fn(),
+      anchorElement: vi.fn(() => null),
+      inspect: vi.fn(),
+      commentOn: vi.fn(() => Promise.resolve(false)),
       on: <K extends string>(event: K, listener: Listener) => {
         let set = listeners.get(event);
         if (!set) {

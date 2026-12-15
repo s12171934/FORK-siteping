@@ -1994,7 +1994,7 @@ describe("Annotator with inspectOnHover", () => {
     document.elementFromPoint = () => target;
     vi.mocked(generateAnchor).mockClear();
     bus = new EventBus<WidgetEvents>();
-    annotator = new Annotator(colors, bus, t, undefined, true);
+    annotator = new Annotator(colors, bus, t, undefined, { inspectOnHover: true });
   });
 
   afterEach(() => {
@@ -2047,6 +2047,27 @@ describe("Annotator with inspectOnHover", () => {
     await vi.waitFor(() => expect(popupMocks.showCount).toBe(shown + 1));
     await vi.waitFor(() => expect(inspectorHost()!.style.display).toBe("block"));
     expect(annotator.active).toBe(true);
+  });
+
+  it("commentOn() opens the form on the given element and ends the session after it", async () => {
+    const ends = vi.fn();
+    bus.on("annotation:end", ends);
+    const shown = popupMocks.showCount;
+    await expect(annotator.commentOn(target)).resolves.toBe(true);
+    expect(popupMocks.showCount).toBe(shown + 1);
+    expect(generateAnchor).toHaveBeenCalledWith(target);
+    expect(ends).toHaveBeenCalledOnce();
+    expect(annotator.active).toBe(false);
+  });
+
+  it("commentOn() refuses while a session runs, and an element without a box", async () => {
+    bus.emit("annotation:start");
+    await expect(annotator.commentOn(target)).resolves.toBe(false);
+    annotator.cancel();
+    const empty = document.createElement("span");
+    document.body.appendChild(empty);
+    await expect(annotator.commentOn(empty)).resolves.toBe(false);
+    empty.remove();
   });
 
   it("reports the session through active, and cancel() is a no-op when idle", () => {

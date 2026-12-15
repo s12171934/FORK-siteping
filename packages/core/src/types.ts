@@ -233,6 +233,24 @@ export interface SitepingBaseConfig {
    */
   elementInspector?: boolean | undefined;
   /**
+   * The comment form takes the comment text only: no category tiles, and a
+   * comment is filed as `"other"`. Defaults to false.
+   */
+  commentOnly?: boolean | undefined;
+  /**
+   * Load and show the feedback panel. Set `false` when the host lists the
+   * feedbacks itself: the panel never loads, `open()` and a pin click do not
+   * open it (a pin click still dispatches its `sp-marker-click` DOM event).
+   * Defaults to true.
+   */
+  showPanel?: boolean | undefined;
+  /**
+   * What a pin shows. `"index"` (default): one pin per annotation, numbered in
+   * list order. `"count"`: annotations on the same element share one pin,
+   * which shows how many comments the element has.
+   */
+  pinLabel?: "index" | "count" | undefined;
+  /**
    * Minimum viewport width (px) at or above which the widget renders. Below it,
    * the widget is skipped and `onSkip("mobile")` fires. Defaults to `0`: the
    * widget renders at every width, and phones get a compact layout (bottom
@@ -588,6 +606,22 @@ export interface SitepingInstance {
   cancelAnnotation: () => void;
   /** Show or hide the pins on the page, as the menu's eye item does. */
   setMarkersVisible: (visible: boolean) => void;
+  /**
+   * The element a feedback's first annotation points at now, or null when it
+   * does not resolve (unknown ID, anchor gone).
+   */
+  anchorElement: (feedbackId: string) => Element | null;
+  /**
+   * Outline an element as the element picker does (boxes and label), or clear
+   * the outline with null. Scrolls the element into view when it is entirely
+   * off screen.
+   */
+  inspect: (element: Element | null) => void;
+  /**
+   * Open the comment form on `element`, as if the user had picked it. Resolves
+   * false when a session already runs or the element has no box.
+   */
+  commentOn: (element: Element) => Promise<boolean>;
   /** Subscribe to a public widget event */
   on: <K extends keyof SitepingPublicEvents>(event: K, listener: SitepingPublicEventListener<K>) => SitepingUnsubscribe;
   /** Unsubscribe from a public widget event */

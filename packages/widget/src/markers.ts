@@ -315,6 +315,10 @@ export class MarkerManager {
   /** `SitepingConfig.strictAnchorKey` — a keyed anchor resolves through its key only. */
   private readonly strictAnchorKey: boolean;
   private readonly resolveOptions: { strictAnchorKey: boolean };
+  /** `SitepingConfig.pinLabel === "count"` — one pin per anchor element, labelled with its comment count. */
+  private readonly countPins: boolean;
+  /** The element each shown pin points at, for `applyPinCounts`. */
+  private pinTarget = new WeakMap<HTMLElement, Element>();
   private entries: MarkerEntry[] = [];
   private highlightElements: HTMLElement[] = [];
   private pinnedFeedback: FeedbackResponse | null = null;
@@ -367,9 +371,10 @@ export class MarkerManager {
     private readonly bus: EventBus<WidgetEvents>,
     private readonly t: TFunction,
     private readonly liveRegion: HTMLElement | null = null,
-    options: { strictAnchorKey?: boolean | undefined } = {},
+    options: { strictAnchorKey?: boolean | undefined; pinLabel?: "index" | "count" | undefined } = {},
   ) {
     this.strictAnchorKey = options.strictAnchorKey === true;
+    this.countPins = options.pinLabel === "count";
     this.resolveOptions = { strictAnchorKey: this.strictAnchorKey };
     this.container = el("div", {
       style: `position:absolute;top:0;left:0;pointer-events:none;z-index:${Z_INDEX_MAX - 1};`,
@@ -546,15 +551,18 @@ export class MarkerManager {
           }
         }
 
-        const wasVisible = markerEl.style.display !== "none";
+        // A pin folded into another on the same element still counts as shown.
+        const wasVisible = markerEl.style.display !== "none" || markerEl.dataset.spFolded === "1";
         this.placement.set(cacheKey, placementOf(resolved));
         if (!resolved || !isPinnable(resolved)) {
           if (wasVisible) visibilityChanged = true;
           markerEl.style.display = "none";
+          delete markerEl.dataset.spFolded;
           continue;
         }
 
         if (!wasVisible) visibilityChanged = true;
+        this.pinTarget.set(markerEl, resolved.element);
         const pos = markerPosition(resolved.rect, isFixedOnScreen(resolved.element));
         if (entry.positions[i]?.fixed !== pos.fixed) regroup = true;
         entry.positions[i] = pos;
@@ -575,6 +583,7 @@ export class MarkerManager {
       if (!validKeys.has(key)) this.placement.delete(key);
     }
 
+    if (this.applyPinCounts()) regroup = true;
     if (visibilityChanged || regroup) this.buildClusters();
     if (visibilityChanged) this.bus.emit("markers:placed");
     this.emitMarkerStatus();
@@ -587,6 +596,46 @@ export class MarkerManager {
     if (this.pinnedFeedback) {
       this.showHighlight(this.pinnedFeedback, false);
     }
+  }
+
+  /**
+   * `pinLabel: "count"`: the shown pins whose annotations resolve to the same
+   * element fold into the first one, which shows how many comments the element
+   * has. Folded pins hide (`data-sp-folded`) but keep their `placed` status.
+   * Returns whether the set of folded pins changed.
+   */
+  private applyPinCounts(): boolean {
+    if (!this.countPins) return false;
+    const groups = new Map<Element, HTMLElement[]>();
+    for (const entry of this.entries) {
+      entry.elements.forEach((markerEl, i) => {
+        const folded = markerEl.dataset.spFolded === "1";
+        if (markerEl.style.display === "none" && !folded) return;
+        const element = this.pinTarget.get(markerEl);
+        if (!element) return;
+        const list = groups.get(element);
+        if (list) list.push(markerEl);
+        else groups.set(element, [markerEl]);
+      });
+    }
+    let changed = false;
+    for (const pins of groups.values()) {
+      pins.forEach((markerEl, i) => {
+        const fold = i > 0;
+        if ((markerEl.dataset.spFolded === "1") !== fold) changed = true;
+        if (fold) {
+          markerEl.dataset.spFolded = "1";
+          markerEl.style.display = "none";
+        } else {
+          delete markerEl.dataset.spFolded;
+          markerEl.style.display = "flex";
+          const label = String(pins.length);
+          if (markerEl.textContent !== label) setText(markerEl, label);
+          markerEl.dataset.spCount = label;
+        }
+      });
+    }
+    return changed;
   }
 
   private applyClusterPositions(): void {
@@ -644,6 +693,7 @@ export class MarkerManager {
       const entry = this.buildEntry(feedback, i + 1);
       this.entries.push(entry);
     });
+    this.applyPinCounts();
     this.buildClusters();
     // Announce the number of visible markers to assistive tech (WCAG 4.1.3):
     // a feedback whose anchor isn't on the page has none to point at (#304).
@@ -673,6 +723,7 @@ export class MarkerManager {
       );
     }
     this.entries.push(entry);
+    this.applyPinCounts();
     this.buildClusters();
     this.emitMarkersChanged();
     this.bus.emit("markers:placed");
@@ -689,8 +740,10 @@ export class MarkerManager {
         ? markerPosition(resolved.rect, isFixedOnScreen(resolved.element))
         : { top: 0, left: 0, fixed: false };
       const marker = this.createMarker(index, feedback, pos);
-      if (resolved) this.applyConfidenceStyle(marker, resolved.confidence, feedback);
-      else marker.style.display = "none";
+      if (resolved) {
+        this.applyConfidenceStyle(marker, resolved.confidence, feedback);
+        this.pinTarget.set(marker, resolved.element);
+      } else marker.style.display = "none";
       this.container.appendChild(marker);
       entry.elements.push(marker);
       entry.positions.push(pos);
@@ -1008,6 +1061,16 @@ export class MarkerManager {
    * (responsive breakpoints, lazy-loaded content) because the marker has
    * already been re-positioned to track the live anchor.
    */
+  /** The element `feedbackId`'s first annotation points at now, or null. */
+  anchorElement(feedbackId: string): Element | null {
+    const entry = this.entries.find((e) => e.feedback.id === feedbackId);
+    const annotation = entry?.feedback.annotations[0];
+    if (!entry || !annotation) return null;
+    const cached = this.anchorCache.get(`${feedbackId}:0`)?.ref.deref();
+    if (cached?.isConnected) return cached;
+    return resolveAnnotation(toAnchorData(annotation), toRectData(annotation), this.resolveOptions)?.element ?? null;
+  }
+
   focusFeedback(feedbackId: string): boolean {
     const entry = this.entries.find((e) => e.feedback.id === feedbackId);
     const markerEl = entry?.elements.find(isShown);

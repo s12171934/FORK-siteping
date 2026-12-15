@@ -1645,3 +1645,21 @@ describe("Popup placement", () => {
     expect(el.style.maxHeight).toBe("");
   });
 });
+
+describe("Popup with commentOnly", () => {
+  it("hides the category tiles and files the comment as other", async () => {
+    const popup = new Popup(colors, t, true);
+    const shown = popup.show(makeBounds());
+    const tiles = document.querySelector<HTMLButtonElement>("[data-type]")!.parentElement!;
+    expect(tiles.style.display).toBe("none");
+    const textarea = document.querySelector<HTMLTextAreaElement>("textarea")!;
+    textarea.value = "문구 확인";
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    const submit = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+      (b) => b.textContent === t("popup.submit"),
+    )!;
+    submit.click();
+    await expect(shown).resolves.toEqual({ type: "other", message: "문구 확인" });
+    popup.destroy();
+  });
+});

@@ -147,10 +147,13 @@ export interface SitepingIdentity {
 }
 
 export interface SitepingInstance {
+    anchorElement: (feedbackId: string) => Element | null;
     cancelAnnotation: () => void;
     close: () => void;
+    commentOn: (element: Element) => Promise<boolean>;
     destroy: () => void;
     focusFeedback: (feedbackId: string) => boolean;
+    inspect: (element: Element | null) => void;
     off: <K extends keyof SitepingPublicEvents>(event: K, listener: SitepingPublicEventListener<K>) => void;
     on: <K extends keyof SitepingPublicEvents>(event: K, listener: SitepingPublicEventListener<K>) => SitepingUnsubscribe;
     open: () => void;
@@ -623,6 +626,7 @@ class SitepingAuthError extends SitepingError<"AUTH"> {
 interface SitepingBaseConfig {
     accentColor?: string | undefined;
     captureDiagnostics?: DiagnosticsCaptureOptions | boolean | undefined;
+    commentOnly?: boolean | undefined;
     debug?: boolean | undefined;
     deepLink?: SitepingDeepLinkOptions | boolean | undefined;
     defaultPanelScope?: "all" | "page" | undefined;
@@ -643,6 +647,7 @@ interface SitepingBaseConfig {
     onOpen?: (() => void) | undefined;
     onSkip?: ((reason: SitepingSkipReason) => void) | undefined;
     panelActions?: readonly SitepingPanelAction[] | undefined;
+    pinLabel?: "count" | "index" | undefined;
     position?: SitepingPosition | undefined;
     projectName: string;
     readOnly?: boolean | undefined;
@@ -650,6 +655,7 @@ interface SitepingBaseConfig {
     showAnnotationsToggle?: boolean | undefined;
     showClosedMarkers?: boolean | undefined;
     showFab?: boolean | undefined;
+    showPanel?: boolean | undefined;
     strictAnchorKey?: boolean | undefined;
     theme?: SitepingTheme | undefined;
     watchNavigation?: boolean | undefined;

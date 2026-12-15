@@ -39,6 +39,13 @@ const ISLAND = {
   cancelHoverText: "#ff8a80",
 } as const;
 
+export interface AnnotatorOptions {
+  /** Devtools-style highlight of the element under the pointer (`SitepingConfig.elementInspector`). */
+  inspectOnHover?: boolean | undefined;
+  /** Comment text only in the form (`SitepingConfig.commentOnly`). */
+  commentOnly?: boolean | undefined;
+}
+
 export interface AnnotationComplete {
   annotation: AnnotationPayload;
   type: FeedbackType;
@@ -124,6 +131,8 @@ export class Annotator {
   private hoverPoint: { x: number; y: number } | null = null;
   private hoverRafId: number | null = null;
   private hoverScheduled = false;
+  private readonly inspectOnHover: boolean;
+  private readonly commentOnly: boolean;
   /**
    * Reject handle for the in-flight `runSubmission` promise, or null when no
    * submission is pending. `destroy()` calls it to settle the promise rather
@@ -141,9 +150,11 @@ export class Annotator {
     private readonly bus: EventBus<WidgetEvents>,
     private readonly t: TFunction,
     private readonly getFallbackTarget?: () => HTMLElement | null,
-    private readonly inspectOnHover: boolean = false,
+    options: AnnotatorOptions = {},
   ) {
-    this.popup = new Popup(colors, t);
+    this.inspectOnHover = options.inspectOnHover === true;
+    this.commentOnly = options.commentOnly === true;
+    this.popup = new Popup(colors, t, this.commentOnly);
 
     this.bus.on("annotation:start", () => this.activate());
   }
@@ -177,7 +188,7 @@ export class Annotator {
     this.stalePopup = this.isActive || this.popup.isOpen;
     if (this.stalePopup) return;
     this.popup.destroy();
-    this.popup = new Popup(this.colors, this.t);
+    this.popup = new Popup(this.colors, this.t, this.commentOnly);
   }
 
   private activate(): void {
@@ -648,6 +659,25 @@ export class Annotator {
     window.removeEventListener("resize", this.onViewportChange);
     this.inspector.destroy();
     this.inspector = null;
+  }
+
+  /**
+   * Comment on `target` directly (a host's element tree, say): starts a
+   * session, opens the form on the element and ends the session when the
+   * form closes, sent or cancelled. False while a session already runs or
+   * when the element has no box.
+   */
+  async commentOn(target: HTMLElement): Promise<boolean> {
+    if (this.isActive || !target.isConnected || isWidgetChrome(target)) return false;
+    const box = target.getBoundingClientRect();
+    if (box.width <= 0 || box.height <= 0) return false;
+    this.instantMode = true;
+    this.bus.emit("annotation:start");
+    await this.annotateElement(target);
+    this.drawingRect?.remove();
+    this.drawingRect = null;
+    this.deactivate();
+    return true;
   }
 
   /** Whether an annotation session (overlay, form or submission) is running. */
