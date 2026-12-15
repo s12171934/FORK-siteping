@@ -529,11 +529,13 @@ export function launch(config: SitepingConfig): SitepingInstance {
     }
   });
 
+  if (config.enableScreenshot) {
+    console.warn("[siteping] enableScreenshot is ignored: this build ships without screenshot capture.");
+  }
   const annotator = new Annotator(
     colors,
     bus,
     t,
-    config.enableScreenshot ?? false,
     () => focusTracker.getLastPageFocus(),
     config.elementInspector ?? false,
   );

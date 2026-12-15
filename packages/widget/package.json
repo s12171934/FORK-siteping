@@ -74,8 +74,7 @@
     "node": ">=22"
   },
   "dependencies": {
-    "@medv/finder": "^4.0.2",
-    "html2canvas-pro": "^2.5.2"
+    "@medv/finder": "^4.0.2"
   },
   "devDependencies": {
     "@siteping/adapter-localstorage": "workspace:*",

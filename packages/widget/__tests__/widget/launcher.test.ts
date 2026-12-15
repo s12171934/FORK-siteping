@@ -780,6 +780,16 @@ describe("launch", () => {
     });
   });
 
+  describe("screenshot capture removed", () => {
+    it("warns that enableScreenshot is ignored", () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const instance = launch(defaultConfig({ enableScreenshot: true }));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("enableScreenshot is ignored"));
+      warn.mockRestore();
+      instance.destroy();
+    });
+  });
+
   describe("skipped instance API", () => {
     it("on() of skipped instance returns a no-op function", () => {
       const origEnv = process.env.NODE_ENV;

@@ -9,7 +9,6 @@ import type { TFunction } from "./i18n/index.js";
 import { ElementInspector } from "./inspector.js";
 import { Popup } from "./popup.js";
 import { NO_VIEWPORT_INSETS, type ViewportInsets } from "./popup-placement.js";
-import { type AnnotatedScreenshot, captureAnnotatedScreenshot } from "./screenshot.js";
 import { SYSTEM_FONT, type ThemeColors } from "./styles/theme.js";
 import { canHover, isCoarsePointer, prefersReducedMotion } from "./viewport.js";
 
@@ -39,18 +38,6 @@ const ISLAND = {
   cancelHoverBg: "rgba(255, 69, 58, 0.26)",
   cancelHoverText: "#ff8a80",
 } as const;
-
-/** The part of a viewport rect that is on screen. */
-function clampToViewport(r: DOMRect): DOMRect {
-  const left = Math.max(0, r.left);
-  const top = Math.max(0, r.top);
-  return new DOMRect(
-    left,
-    top,
-    Math.max(0, Math.min(r.right, window.innerWidth) - left),
-    Math.max(0, Math.min(r.bottom, window.innerHeight) - top),
-  );
-}
 
 export interface AnnotationComplete {
   annotation: AnnotationPayload;
@@ -88,8 +75,6 @@ export interface AnnotationComplete {
  */
 interface PopupSession {
   readonly clientId: string;
-  /** Captured on the first attempt (`undefined` until then) and reused on every retry. */
-  screenshot?: AnnotatedScreenshot | null;
 }
 
 function newPopupSession(): PopupSession {
@@ -155,7 +140,6 @@ export class Annotator {
     private readonly colors: ThemeColors,
     private readonly bus: EventBus<WidgetEvents>,
     private readonly t: TFunction,
-    private readonly enableScreenshot: boolean = false,
     private readonly getFallbackTarget?: () => HTMLElement | null,
     private readonly inspectOnHover: boolean = false,
   ) {
@@ -194,17 +178,6 @@ export class Annotator {
     if (this.stalePopup) return;
     this.popup.destroy();
     this.popup = new Popup(this.colors, this.t);
-  }
-
-  /**
-   * Capture a contextual screenshot of the drawn rect (padded with the
-   * surrounding UI, plus the rect's region within the image) when
-   * `enableScreenshot` is on. Returns null on disable / capture failure /
-   * missing peer dep — the feedback is always submitted regardless.
-   */
-  private async maybeCapture(rect: DOMRect): Promise<AnnotatedScreenshot | null> {
-    if (!this.enableScreenshot) return null;
-    return captureAnnotatedScreenshot(rect);
   }
 
   private activate(): void {
@@ -528,11 +501,9 @@ export class Annotator {
 
   /**
    * Comment on a whole element with a full-bounds rect — the keyboard (Enter)
-   * path and the touch tap path. A tapped element can be far taller than the
-   * screen, and the capture renders at devicePixelRatio (3 on phones): the tap
-   * path captures only its visible part, like the instant flow.
+   * path and the click / tap path.
    */
-  private async annotateElement(target: HTMLElement, tap = false): Promise<void> {
+  private async annotateElement(target: HTMLElement): Promise<void> {
     const bounds = target.getBoundingClientRect();
     if (bounds.width <= 0 || bounds.height <= 0) return;
 
@@ -564,7 +535,7 @@ export class Annotator {
 
     // Submission stays inside the popup so the user gets a visible spinner
     // until the server confirms — see finishDrawing for the rationale.
-    const result = await this.openForm(annotation, rectBounds, tap ? clampToViewport(rectBounds) : rectBounds);
+    const result = await this.openForm(annotation, rectBounds);
 
     this.drawingRect?.remove();
     this.drawingRect = null;
@@ -762,7 +733,7 @@ export class Annotator {
       this.drawingRect = null;
       const target = this.elementAt(clientX, clientY);
       this.inspector?.hide();
-      if (target) await this.annotateElement(target, true);
+      if (target) await this.annotateElement(target);
       // Back from a cancelled form: highlight what is under the pointer again.
       if (this.isActive) this.refreshHover();
       return;
@@ -816,15 +787,7 @@ export class Annotator {
     const pointRect = new DOMRect(x, y, INSTANT_ANNOTATION_SIZE, INSTANT_ANNOTATION_SIZE);
 
     // Resolve the anchor element and build the annotation payload.
-    // We also derive the capture rect from the anchor element's bounding box
-    // (clamped to the viewport) so enableScreenshot produces a useful image
-    // instead of a postage stamp.
-    const { annotation, anchorBounds } = this.buildAnnotation(pointRect);
-
-    // Use the anchor element's bounding box (clamped to viewport) for
-    // screenshot capture so reviewers get meaningful context, not a 20×20 px
-    // postage stamp.
-    const captureRect = clampToViewport(anchorBounds);
+    const { annotation } = this.buildAnnotation(pointRect);
 
     // Create a visual indicator at the click point
     this.drawingRect?.remove();
@@ -837,7 +800,7 @@ export class Annotator {
     });
     this.overlay?.appendChild(this.drawingRect);
 
-    await this.openForm(annotation, pointRect, captureRect);
+    await this.openForm(annotation, pointRect);
 
     // Instant flow: always deactivate on popup close — unlike the draw flow
     // where cancel keeps the session alive so the user can re-draw, there is
@@ -853,17 +816,13 @@ export class Annotator {
    * `PopupSession`); it submits through `runSubmission`. Resolves null when
    * the user cancels.
    */
-  private openForm(
-    annotation: AnnotationPayload,
-    rect: DOMRect,
-    captureRect: DOMRect = rect,
-  ): ReturnType<Popup["show"]> {
+  private openForm(annotation: AnnotationPayload, rect: DOMRect): ReturnType<Popup["show"]> {
     const session = newPopupSession();
     const shown = this.popup.show(
       rect,
       (formResult) => {
         this.freezeCancel(true);
-        return this.runSubmission(annotation, formResult, captureRect, session).finally(() => this.freezeCancel(false));
+        return this.runSubmission(annotation, formResult, session).finally(() => this.freezeCancel(false));
       },
       this.toolbarInsets(),
     );
@@ -888,9 +847,7 @@ export class Annotator {
   }
 
   /**
-   * Submit handler passed into `popup.show()`. Captures the screenshot once
-   * (cached across retries in the popup `session`, like its `clientId`) and
-   * emits `annotation:complete` on the bus, then
+   * Submit handler passed into `popup.show()`. Emits `annotation:complete` on the bus, then
    * waits for one of three terminal signals:
    *
    * - `feedback:sent` — resolve (popup closes).
@@ -906,25 +863,10 @@ export class Annotator {
   private async runSubmission(
     annotation: AnnotationPayload,
     formResult: { type: FeedbackType; message: string },
-    rectBounds: DOMRect,
     session: PopupSession,
   ): Promise<void> {
-    // Screenshot capture is the slow part. Capture once and reuse the
-    // cached data URL + region on every retry — re-running html2canvas-pro after
-    // each failed submit would punish the user for a network blip.
-    if (session.screenshot === undefined) {
-      // The rect is in viewport coordinates of the selection moment — follow
-      // any scroll since (revealSelection) so the capture frames the same content.
-      session.screenshot = await this.maybeCapture(
-        new DOMRect(
-          rectBounds.x + annotation.scrollX - window.scrollX,
-          rectBounds.y + annotation.scrollY - window.scrollY,
-          rectBounds.width,
-          rectBounds.height,
-        ),
-      );
-    }
-    const capture = session.screenshot;
+    // This fork ships without screenshot capture (html2canvas-pro was most of
+    // the bundle): feedbacks carry no image.
 
     await new Promise<void>((resolve, reject) => {
       const cleanup = () => {
@@ -965,8 +907,8 @@ export class Annotator {
         type: formResult.type,
         message: formResult.message,
         clientId: session.clientId,
-        screenshotDataUrl: capture?.dataUrl ?? null,
-        screenshotRegion: capture?.region ?? null,
+        screenshotDataUrl: null,
+        screenshotRegion: null,
       });
     });
   }
