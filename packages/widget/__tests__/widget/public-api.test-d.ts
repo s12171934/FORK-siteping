@@ -12,7 +12,6 @@ import type {
   SitepingStore,
 } from "@siteping/core";
 import { describe, expectTypeOf, it } from "vitest";
-import type { GetFeedbacksOptions } from "../../src/api-client.js";
 import type * as Widget from "../../src/index.js";
 import {
   type CommentResponse,
@@ -38,6 +37,7 @@ import {
   type SitepingUnsubscribe,
   type Translations,
 } from "../../src/index.js";
+import type { GetFeedbacksOptions } from "../../src/store-client.js";
 
 declare const store: SitepingStore;
 declare const instance: SitepingInstance;
@@ -204,7 +204,7 @@ describe("GetFeedbacksOptions derivation", () => {
 
 describe("custom locales", () => {
   it("accepts partial dictionaries", () => {
-    expectTypeOf(registerLocale).toBeCallableWith("nl", { "panel.title": "Feedback" });
+    expectTypeOf(registerLocale).toBeCallableWith("nl", { "popup.submit": "Verstuur" });
   });
 
   it("rejects unknown keys", () => {
@@ -213,7 +213,7 @@ describe("custom locales", () => {
   });
 
   it("keeps values as strings", () => {
-    expectTypeOf<Translations["panel.title"]>().toEqualTypeOf<string>();
+    expectTypeOf<Translations["popup.submit"]>().toEqualTypeOf<string>();
   });
 });
 

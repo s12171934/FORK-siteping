@@ -84,7 +84,7 @@ function stubAnimate() {
 afterEach(() => {
   delete (HTMLElement.prototype as Partial<HTMLElement>).animate;
 });
-const t = createT("fr");
+const t = createT("ko");
 
 function createMockTooltip(): Tooltip {
   return {
@@ -237,7 +237,7 @@ describe("MarkerManager", () => {
       const marker = document.querySelector("[data-feedback-id]")!;
       const label = marker.getAttribute("aria-label")!;
       expect(label).toContain("1"); // marker number
-      expect(label).toContain("Bug"); // type label
+      expect(label).toContain("버그"); // type label
       expect(label).toContain("Crash on load"); // message
     });
 
@@ -245,7 +245,7 @@ describe("MarkerManager", () => {
       markers.render([makeFeedback({ type: "bug", status: "wont_fix", message: "Crash on load" })]);
 
       const marker = document.querySelector("[data-feedback-id]")!;
-      expect(marker.getAttribute("aria-label")).toBe("Feedback n°1 : Bug, Sans suite — Crash on load");
+      expect(marker.getAttribute("aria-label")).toBe("피드백 #1: 버그, 처리 안 함 — Crash on load");
     });
 
     it("marker has aria-describedby pointing to tooltip id", () => {
@@ -386,8 +386,8 @@ describe("MarkerManager", () => {
       markers.render([makeFeedback()]);
 
       const marker = document.querySelector<HTMLElement>("[data-feedback-id]")!;
-      // The suite's `t` is French — the percentage lands inside the template.
-      expect(marker.title).toBe("Position approximative (confiance : 50%)");
+      // The suite's `t` is Korean — the percentage lands inside the template.
+      expect(marker.title).toBe("대략적인 위치 (신뢰도: 50%)");
     });
 
     it("applies reduced opacity (0.7) for low confidence annotations", () => {
@@ -423,7 +423,7 @@ describe("MarkerManager", () => {
           window.dispatchEvent(new Event(event));
           vi.advanceTimersByTime(400);
           expect(marker.style.borderStyle).toBe("dashed");
-          expect(marker.title).toBe("Position approximative (confiance : 50%)");
+          expect(marker.title).toBe("대략적인 위치 (신뢰도: 50%)");
         }
       } finally {
         vi.useRealTimers();

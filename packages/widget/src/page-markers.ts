@@ -1,6 +1,6 @@
 import { type FeedbackResponse, isClosedStatus, OPEN_FEEDBACK_STATUSES, type PageScope } from "@siteping/core";
-import type { GetFeedbacksOptions } from "./api-client.js";
 import { PAGE_SIZE } from "./constants.js";
+import type { GetFeedbacksOptions } from "./store-client.js";
 
 /** Which feedback gets a marker on the page, from the widget's config. */
 export interface MarkerFilter {

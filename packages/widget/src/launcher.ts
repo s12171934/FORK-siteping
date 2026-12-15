@@ -1,9 +1,7 @@
 import {
   canonicalizeLocale,
-  type DiagnosticsSnapshot,
   type FeedbackPayload,
   IDENTITY_FIELD_MAX_LENGTH,
-  isClosedStatus,
   isValidEmail,
   type PageScope,
   type SitepingConfig,
@@ -13,12 +11,8 @@ import {
   type SitepingPublicEvents,
 } from "@siteping/core";
 import { Annotator } from "./annotator.js";
-import { ApiClient, flushRetryQueue, queueOutcome, type WidgetClient } from "./api-client.js";
-import { DEFAULT_MIN_VIEWPORT_WIDTH, PAGE_SIZE, Z_INDEX_MAX } from "./constants.js";
-import { ConsoleBuffer } from "./diagnostics/console-buffer.js";
-import { NetworkBuffer } from "./diagnostics/network-buffer.js";
+import { DEFAULT_MIN_VIEWPORT_WIDTH, Z_INDEX_MAX } from "./constants.js";
 import { EventBus, type WidgetEvents } from "./events.js";
-import { Fab } from "./fab.js";
 import { createFocusTracker } from "./focus-tracker.js";
 import {
   addSurfaceKeydownListener,
@@ -30,9 +24,7 @@ import { createT, loadLocale, type TFunction } from "./i18n/index.js";
 import { getIdentity, saveIdentity } from "./identity.js";
 import { ElementInspector } from "./inspector.js";
 import { MarkerManager } from "./markers.js";
-import { ownFeedback } from "./own-feedback.js";
 import { type MarkerFilter, markerQuery, pageMarkers } from "./page-markers.js";
-import type { Panel as PanelType } from "./panel.js";
 import { StoreClient } from "./store-client.js";
 import { buildStyles } from "./styles/base.js";
 import { buildThemeColors, watchColorScheme } from "./styles/theme.js";
@@ -44,38 +36,6 @@ import { trackKeyboardInset } from "./viewport.js";
  * widget is live: hands a duplicate `launch()` a new handle over it.
  */
 let acquire: (() => SitepingInstance) | null = null;
-
-interface NormalisedDiagnostics {
-  console: boolean;
-  network: boolean;
-  maxConsoleEntries: number;
-  maxNetworkEntries: number;
-}
-
-/**
- * Resolve `SitepingConfig.captureDiagnostics` into a normalised shape.
- *
- * - `undefined` / `false` → everything off (no monkey-patching).
- * - `true` → console + network on with the defaults (50 / 20).
- * - object → per-channel toggles + optional custom sizes; missing booleans
- *   default to `true` so users can pass `{ maxConsoleEntries: 10 }` and
- *   still get both channels. The buffers sanitise sizes themselves: capped
- *   at the server limits (50 / 20), NaN / negative → default.
- */
-function normaliseDiagnosticsOptions(value: SitepingConfig["captureDiagnostics"]): NormalisedDiagnostics {
-  if (value === undefined || value === false) {
-    return { console: false, network: false, maxConsoleEntries: 50, maxNetworkEntries: 20 };
-  }
-  if (value === true) {
-    return { console: true, network: true, maxConsoleEntries: 50, maxNetworkEntries: 20 };
-  }
-  return {
-    console: value.console !== false,
-    network: value.network !== false,
-    maxConsoleEntries: typeof value.maxConsoleEntries === "number" ? value.maxConsoleEntries : 50,
-    maxNetworkEntries: typeof value.maxNetworkEntries === "number" ? value.maxNetworkEntries : 20,
-  };
-}
 
 /** Build a no-op SitepingInstance for when the widget is skipped */
 function skippedInstance(): SitepingInstance {
@@ -164,7 +124,7 @@ function normaliseDeepLinkOptions(value: SitepingConfig["deepLink"]): Normalised
  * Architecture:
  * - Creates a <siteping-widget> custom element in the document
  * - Attaches a closed Shadow DOM for CSS isolation
- * - FAB + Panel live inside the Shadow DOM
+ * - The toast and the identity form live inside the Shadow DOM
  * - Overlay, markers, tooltips live outside (appended to document.body)
  */
 export function launch(config: SitepingConfig): SitepingInstance {
@@ -222,10 +182,13 @@ export function launch(config: SitepingConfig): SitepingInstance {
     return skippedInstance();
   }
 
-  // Guard: validate required config fields
-  if (!config.store && (!config.endpoint || typeof config.endpoint !== "string")) {
+  // Guard: this build runs in store mode only (the HTTP client and its retry
+  // queue are not shipped).
+  if (!config.store) {
     console.error(
-      "[siteping] Missing 'endpoint' or 'store' in config. Provide an endpoint like '/api/siteping' or a SitepingStore instance.",
+      config.endpoint
+        ? "[siteping] This build has no HTTP client: pass a SitepingStore as 'store' instead of 'endpoint'."
+        : "[siteping] Missing 'store' in config. Provide a SitepingStore instance.",
     );
     return skippedInstance();
   }
@@ -276,15 +239,6 @@ export function launch(config: SitepingConfig): SitepingInstance {
     showClosedMarkers,
   });
 
-  // Diagnostics — capture console + failed network at submit time when
-  // `captureDiagnostics` is set. Buffers are installed eagerly so they
-  // cover the entire session, then snapshotted in the annotation handler
-  // below. We default to `false` even in dev to avoid surprise side
-  // effects; users opt in via the config flag.
-  const diagnosticsOpts = normaliseDiagnosticsOptions(config.captureDiagnostics);
-  const consoleBuffer = diagnosticsOpts.console ? new ConsoleBuffer(diagnosticsOpts.maxConsoleEntries) : null;
-  const networkBuffer = diagnosticsOpts.network ? new NetworkBuffer(diagnosticsOpts.maxNetworkEntries) : null;
-
   const colors = buildThemeColors(config.accentColor, config.theme);
   const bus = new EventBus<WidgetEvents>();
   // One public bus per handle (see `handle()` below): destroying a handle
@@ -295,18 +249,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
     for (const publicBus of publicBuses) publicBus.emit(event, ...args);
   };
 
-  // Client-side mode (store) vs HTTP mode (endpoint).
-  // The earlier guard guarantees one of `store` / `endpoint` is set; we
-  // capture the chosen branch in a typed local so TypeScript narrows on
-  // each side without resorting to a non-null assertion.
-  const client: WidgetClient = (() => {
-    if (config.store) return new StoreClient(config.store, config.projectName);
-    const endpoint = config.endpoint;
-    if (typeof endpoint !== "string" || endpoint.length === 0) {
-      throw new Error("[siteping] internal invariant: endpoint must be a non-empty string in HTTP mode");
-    }
-    return new ApiClient(endpoint, config.projectName, { apiKey: config.apiKey, headers: config.headers });
-  })();
+  const client = new StoreClient(config.store, config.projectName);
 
   // Wire config callbacks to event bus
   if (config.onOpen) bus.on("open", config.onOpen);
@@ -314,18 +257,8 @@ export function launch(config: SitepingConfig): SitepingInstance {
   if (config.onFeedbackSent) bus.on("feedback:sent", config.onFeedbackSent);
   if (config.onCommentAdded) bus.on("comment:added", config.onCommentAdded);
   if (config.onError) bus.on("feedback:error", config.onError);
-  if (config.onError) bus.on("panel:action-error", config.onError);
-  // A failing panel action is a bug in the host's own code, with no widget UI
-  // to show it: always log it, even when onError handles it too.
-  bus.on("panel:action-error", (err) => console.error("[siteping] Panel action failed:", err));
   if (config.onAnnotationStart) bus.on("annotation:start", config.onAnnotationStart);
   if (config.onAnnotationEnd) bus.on("annotation:end", config.onAnnotationEnd);
-
-  // Feedback sent from this browser, listed by the panel's "Mine" filter
-  const own = ownFeedback(config.projectName, config.endpoint);
-  bus.on("feedback:sent", (fb) => own.add(fb.id));
-  bus.on("feedback:deleted", (id) => own.remove(id));
-  bus.on("feedback:all-deleted", () => own.clear());
 
   // Bridge internal events to the public bus. The mapped-object type forces
   // one entry per public event — adding a key to SitepingPublicEvents
@@ -345,8 +278,6 @@ export function launch(config: SitepingConfig): SitepingInstance {
   for (const wire of Object.values(publicBridges)) wire();
 
   // Debug logging for key lifecycle events
-  bus.on("open", () => log("Panel opened"));
-  bus.on("close", () => log("Panel closed"));
   bus.on("feedback:sent", (fb) => log("Feedback sent", fb.id));
   bus.on("feedback:error", (err) => log("Feedback failed", err.message));
   bus.on("annotation:start", () => log("Annotation started"));
@@ -440,23 +371,6 @@ export function launch(config: SitepingConfig): SitepingInstance {
   // Host-driven outline (`inspect()`), mounted on first use.
   let hostInspector: ElementInspector | null = null;
 
-  // Components inside Shadow DOM
-  // `showFab: false` — the host drives the widget through the instance methods.
-  const fab = config.showFab === false ? null : new Fab(shadow, config, bus, t);
-
-  // Keep the FAB unread-count badge in sync with the visible markers. Marker
-  // mutations (initial render, addFeedback after submit, panel-driven resolve /
-  // delete / bulk-delete via re-render) all emit `markers:changed`, so a single
-  // listener covers every path that can change the open count.
-  bus.on("markers:changed", (openCount) => fab?.updateBadge(openCount));
-
-  // Lazy-load Panel on first use (FAB click, instance.open, etc.) to keep the
-  // initial bundle small. Panel + sub-modules are ~14 KB gzip on their own.
-  // Memoize the import promise so subsequent calls reuse the same instance.
-  // The promise honestly resolves to null when the widget was destroyed
-  // before the panel chunk landed — callers already null-guard.
-  let panelInstance: PanelType | null = null;
-  let panelPromise: Promise<PanelType | null> | null = null;
   let destroyed = false;
   // Monotonic token guarding the launcher's own marker renders (initial load +
   // doRefresh). The panel guards its own renders with an AbortController; the
@@ -481,66 +395,12 @@ export function launch(config: SitepingConfig): SitepingInstance {
     return entered;
   }
 
-  async function loadPanel(): Promise<PanelType | null> {
-    if (destroyed) return null;
-    if (panelInstance) return panelInstance;
-    if (!panelPromise) {
-      panelPromise = import("./panel.js").then((mod) => {
-        if (destroyed) return null;
-        panelInstance = new mod.Panel(shadow, colors, bus, client, config.projectName, markers, t, locale, {
-          getScope,
-          scopeAnnotationsByUrl,
-          showClosedMarkers,
-          defaultPanelScope: config.defaultPanelScope,
-          panelActions: config.panelActions,
-          ownFeedback: own,
-          resolveIdentity,
-          readOnly: config.readOnly,
-        });
-        return panelInstance;
-      });
-    }
-    return panelPromise;
-  }
-
-  // Prefetch Panel in idle time so the first FAB click doesn't pay the
-  // network/parse cost of the dynamic import. The chunk still ships lazily
-  // (saves first-paint gzip), but it's already warming up by the time the
-  // user is likely to click. Falls back to setTimeout in browsers without
-  // requestIdleCallback (Safari before 17).
-  const panelEnabled = config.showPanel !== false;
-  if (typeof window !== "undefined" && panelEnabled) {
-    const prefetch = () => {
-      if (!destroyed) void loadPanel();
-    };
-    const ric = (window as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback;
-    if (typeof ric === "function") ric(prefetch);
-    else setTimeout(prefetch, 200);
-  }
-
-  // The FAB emits `panel:toggle` on chat click — we intercept here so the
-  // launcher (which holds the lazy loader) can drive the Panel lifecycle.
-  // Panel itself also subscribes to `panel:toggle` once loaded; once the
-  // dynamic import resolves we manually call `p.open()` because the missed
-  // initial emit can't be replayed.
-  let pendingOpen = false;
-  const unsubToggle = bus.on("panel:toggle", (open) => {
-    if (panelInstance || !panelEnabled) return; // Real Panel already handles subsequent toggles
-    if (open) {
-      pendingOpen = true;
-      loadPanel()
-        .then((p) => {
-          if (p && pendingOpen) p.open();
-          pendingOpen = false;
-        })
-        .catch((err) => log("Failed to lazy-load panel:", err));
-    } else {
-      pendingOpen = false;
-    }
-  });
-
-  if (config.enableScreenshot) {
-    console.warn("[siteping] enableScreenshot is ignored: this build ships without screenshot capture.");
+  for (const [option, on] of [
+    ["enableScreenshot", config.enableScreenshot],
+    ["captureDiagnostics", config.captureDiagnostics],
+    ["panelActions", config.panelActions],
+  ] as const) {
+    if (on) console.warn(`[siteping] ${option} is ignored: this build ships without it.`);
   }
   const annotator = new Annotator(colors, bus, t, () => focusTracker.getLastPageFocus(), {
     inspectOnHover: config.elementInspector,
@@ -596,7 +456,6 @@ export function launch(config: SitepingConfig): SitepingInstance {
   if (locale !== "en") {
     localeReady.then(() => {
       if (destroyed) return;
-      fab?.refreshLabels();
       annotator.refreshLabels();
     });
   }
@@ -638,16 +497,6 @@ export function launch(config: SitepingConfig): SitepingInstance {
       // that need origin or query in the identifier override `getPageScope`.
       const scope = getScope();
 
-      // Snapshot the buffers right before submit so the captured slice
-      // matches the moment the user clicked "send", not some earlier point.
-      let diagnostics: DiagnosticsSnapshot | null = null;
-      if (consoleBuffer || networkBuffer) {
-        diagnostics = {
-          console: consoleBuffer?.getEntries() ?? [],
-          network: networkBuffer?.getEntries() ?? [],
-        };
-      }
-
       const payload: FeedbackPayload = {
         projectName: config.projectName,
         type,
@@ -662,7 +511,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
         clientId,
         screenshotDataUrl: screenshotDataUrl ?? null,
         screenshotRegion: screenshotRegion ?? null,
-        diagnostics,
+        diagnostics: null,
       };
 
       try {
@@ -675,19 +524,10 @@ export function launch(config: SitepingConfig): SitepingInstance {
           markers.addFeedback(response, markers.count + 1);
         }
         notify(t("feedback.sent.confirmation"), false);
-        // Only refresh the panel if it has been loaded — `refresh()` is a
-        // no-op when the panel is closed, so skipping the dynamic import here
-        // avoids loading 14 KB of code that would otherwise do nothing.
-        if (panelInstance) await panelInstance.refresh();
       } catch (error) {
-        // Saved for the next page load: the popup closes as on success (the
-        // queued event first, so the annotator settles before the error),
-        // and the host still hears about the failure. Otherwise — refused,
-        // or not even saved — the form stays for a retry.
-        const queued = queueOutcome(error);
-        if (queued) bus.emit("feedback:queued");
+        // The form stays for a retry; the host hears about the failure.
         bus.emit("feedback:error", error instanceof Error ? error : new Error(String(error)));
-        notify(t(queued ? "feedback.queued" : "feedback.error.message"), !queued);
+        notify(t("feedback.error.message"), true);
       }
     } finally {
       submitting = false;
@@ -726,39 +566,6 @@ export function launch(config: SitepingConfig): SitepingInstance {
             log(
               `deepLink ?${deepLinkOpts.param}=${focusId} ${matched ? "focused" : "did not match a visible feedback"}`,
             );
-            // A link to a feedback — "Open on page", a reply notification —
-            // opens its detail view too, where its thread is (#381).
-            const openDetail = () =>
-              loadPanel()
-                .then(async (panel) => {
-                  if (!panel || destroyed) return;
-                  await panel.open();
-                  panel.showFeedback(focusId);
-                })
-                .catch((err) => log("deepLink could not open the feedback:", err));
-            if (matched) {
-              openDetail();
-            } else if (!showClosedMarkers) {
-              // Under `showClosedMarkers: false` a closed feedback has no
-              // marker to focus, but a link to it still opens its detail
-              // view: look it up in the list the panel opens on (its All tab,
-              // in its default scope), where `showFeedback` will find it.
-              const panelQuery =
-                config.defaultPanelScope === "all" ? { limit: PAGE_SIZE } : { limit: PAGE_SIZE, url: initialScope.url };
-              client
-                .getFeedbacks(config.projectName, panelQuery)
-                .then(({ feedbacks }) => {
-                  // A navigation, or the visitor opening the panel, since the
-                  // link was read: it no longer speaks for this page.
-                  if (destroyed || markerGeneration !== initialLoadGeneration || panelInstance?.isCurrentlyOpen) return;
-                  const linked = feedbacks.find((f) => f.id === focusId);
-                  if (!linked || !isClosedStatus(linked.status)) return;
-                  // Only one that would have had a pin here with closed markers shown
-                  const withClosed: MarkerFilter = { ...markerFilter, closed: true };
-                  if (pageMarkers([linked], initialScope, withClosed).length > 0) openDetail();
-                })
-                .catch((err) => log("deepLink could not load the feedback:", err));
-            }
           }
         } catch (e) {
           log("deepLink parsing failed:", e);
@@ -768,16 +575,6 @@ export function launch(config: SitepingConfig): SitepingInstance {
     .catch((err) => {
       log("Failed to load initial markers:", err);
     });
-
-  // Flush retry queue on load (HTTP mode only — store mode has no retry queue)
-  if (config.endpoint) {
-    flushRetryQueue(config.endpoint, config.identity ?? getIdentity(), {
-      apiKey: config.apiKey,
-      headers: config.headers,
-    })
-      .then(() => log("Retry queue flushed"))
-      .catch(() => {});
-  }
 
   // Re-fetch feedbacks for the *current* scope and update the UI. Shared by the
   // public `instance.refresh()` and the SPA navigation watcher below.
@@ -792,18 +589,12 @@ export function launch(config: SitepingConfig): SitepingInstance {
   // react — `instance.refresh()` swallows it (the public API never rejects onto
   // the host), the navigation watcher uses it to re-arm its dedup on failure.
   const doRefresh = (): Promise<void> => {
-    // Bump first, before the open/closed split, so switching to panel-driven
-    // rendering also invalidates any closed-panel fetch still in flight.
     const generation = ++markerGeneration;
-    if (panelInstance?.isCurrentlyOpen) {
-      return panelInstance.refresh();
-    }
     const scope = getScope();
     return client.getFeedbacks(config.projectName, markerQuery(scope, markerFilter)).then(({ feedbacks }) => {
       // Drop the result if a newer refresh superseded us (out-of-order
-      // resolution), the widget was torn down, or the panel opened mid-flight
-      // and now owns marker rendering itself.
-      if (destroyed || generation !== markerGeneration || panelInstance?.isCurrentlyOpen) return;
+      // resolution) or the widget was torn down.
+      if (destroyed || generation !== markerGeneration) return;
       markers.render(pageMarkers(feedbacks, scope, markerFilter));
     });
   };
@@ -890,22 +681,14 @@ export function launch(config: SitepingConfig): SitepingInstance {
         document.removeEventListener("contextmenu", onContextMenu);
       }
       destroyed = true;
-      pendingOpen = false;
       teardownNavigation?.();
       stopFollowingScheme?.();
       focusTracker.destroy();
       unsubAnnotation();
-      unsubToggle();
-      fab?.destroy();
       hostInspector?.destroy();
-      panelInstance?.destroy();
       annotator.destroy();
       markers.destroy();
       tooltip.destroy();
-      // Restore the original console / fetch / XHR so the host page isn't
-      // left with patched globals after the widget tears itself down.
-      consoleBuffer?.dispose();
-      networkBuffer?.dispose();
       bus.removeAll();
       clearTimeout(toastTimer);
       liveRegion.remove();
@@ -915,20 +698,9 @@ export function launch(config: SitepingConfig): SitepingInstance {
       removeHostIsolationGuard();
       acquire = null;
     },
-    open: () => {
-      // Emit synchronously so consumers wired through `onOpen` / `panel:open`
-      // see the open event immediately, even before the Panel module has
-      // finished loading on the first call.
-      bus.emit("panel:toggle", true);
-    },
-    close: () => {
-      if (panelInstance) {
-        panelInstance.close();
-      } else {
-        // Cancel a pending open before the panel has loaded.
-        pendingOpen = false;
-      }
-    },
+    // No panel in this build: the list lives in the host.
+    open: () => {},
+    close: () => {},
     focusFeedback: (feedbackId: string) => {
       // Returns false when no entry matches — unknown ID, feedback filtered
       // out by `scopeAnnotationsByUrl` or `showClosedMarkers: false`, or

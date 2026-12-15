@@ -1,20 +1,44 @@
 import {
   type AnnotationRecord,
   type AnnotationResponse,
-  type CommentCreateInput,
   type CommentRecord,
   type CommentResponse,
   type FeedbackPayload,
+  type FeedbackQuery,
   type FeedbackRecord,
   type FeedbackResponse,
   type FeedbackResponseList,
   flattenAnnotation,
   isStoreDuplicate,
+  type Prettify,
   SitepingError,
   type SitepingStore,
-  toFeedbackUpdate,
 } from "@siteping/core";
-import { type GetFeedbacksOptions, type WidgetClient, withTimeout } from "./api-client.js";
+
+/**
+ * The client the widget talks to. This build runs in store mode only: the
+ * HTTP client, its retry queue and the panel's write paths are gone, so the
+ * widget only sends feedback and reads it back for the markers.
+ */
+export interface WidgetClient {
+  sendFeedback(payload: FeedbackPayload): Promise<FeedbackResponse>;
+  getFeedbacks(projectName: string, options?: GetFeedbacksOptions): Promise<FeedbackResponseList>;
+}
+
+/** Options of `WidgetClient.getFeedbacks`: core's `FeedbackQuery` minus `projectName`. */
+export type GetFeedbacksOptions = Prettify<Omit<FeedbackQuery, "projectName">>;
+
+/**
+ * Settle like `promise`, or reject with `onTimeout()` once `ms` elapse; the
+ * timer is cleared either way. The underlying work is not cancelled.
+ */
+export function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => Error): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(onTimeout()), ms);
+  });
+  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+}
 
 /**
  * How long a send waits on `store.createFeedback` (or a reply on
@@ -95,26 +119,6 @@ export class StoreClient implements WidgetClient {
     });
 
     return { feedbacks: feedbacks.map(toResponse), total, capabilities: { comments: !!this.store.addComment } };
-  }
-
-  async resolveFeedback(id: string, resolved: boolean): Promise<FeedbackResponse> {
-    const record = await this.store.updateFeedback(id, toFeedbackUpdate(resolved ? "resolved" : "open"));
-    return toResponse(record);
-  }
-
-  async deleteFeedback(id: string): Promise<void> {
-    await this.store.deleteFeedback(id);
-  }
-
-  async deleteAllFeedbacks(projectName: string): Promise<void> {
-    await this.store.deleteAllFeedbacks(projectName);
-  }
-
-  /** The panel only offers a reply when `getFeedbacks` advertised comments, i.e. the store implements `addComment`. */
-  async addComment(feedbackId: string, input: CommentCreateInput): Promise<CommentResponse> {
-    const label = "Failed to post comment";
-    if (!this.store.addComment) throw new SitepingError(`${label}: this store keeps no comments`, "SERVER", false);
-    return toCommentResponse(await bounded(this.store.addComment(feedbackId, input), label));
   }
 }
 

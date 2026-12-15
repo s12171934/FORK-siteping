@@ -27,30 +27,11 @@ export function makeDOMRect(x: number, y: number, width: number, height: number)
 
 /**
  * Create an open Shadow DOM root attached to a host in document.body.
- * Duplicated in: fab.test.ts, panel.test.ts
  */
 export function createShadowRoot(): ShadowRoot {
   const host = document.createElement("div");
   document.body.appendChild(host);
   return host.attachShadow({ mode: "open" });
-}
-
-/**
- * Spy on the targets' click listeners. The returned function lists those
- * added and not removed since — undo the spies with `vi.restoreAllMocks()`.
- */
-export function trackClickListeners(...targets: EventTarget[]): () => unknown[] {
-  const spies = targets.map((target) => ({
-    add: vi.spyOn(target, "addEventListener"),
-    remove: vi.spyOn(target, "removeEventListener"),
-  }));
-  return () =>
-    spies.flatMap(({ add, remove }) =>
-      add.mock.calls
-        .filter(([type]) => type === "click")
-        .map(([, listener]) => listener)
-        .filter((listener) => !remove.mock.calls.some(([type, removed]) => type === "click" && removed === listener)),
-    );
 }
 
 /**

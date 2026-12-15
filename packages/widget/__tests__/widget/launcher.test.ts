@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import type { SitepingConfig, SitepingHttpConfig, SitepingStore } from "@siteping/core";
+import { MemoryStore } from "@siteping/adapter-memory";
+import type { SitepingConfig, SitepingStore, SitepingStoreConfig } from "@siteping/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withViewportWidth } from "../helpers.js";
 
@@ -22,26 +23,6 @@ Object.defineProperty(window, "matchMedia", {
 // ---------------------------------------------------------------------------
 // Mock modules before importing launcher
 // ---------------------------------------------------------------------------
-
-// Mock the ApiClient to avoid real HTTP requests.
-// Hoist `flushRetryQueueMock` so it is a stable reference across the factory and tests.
-const { flushRetryQueueMock } = vi.hoisted(() => ({
-  flushRetryQueueMock: vi.fn(),
-}));
-flushRetryQueueMock.mockResolvedValue(undefined);
-vi.mock(new URL("../../src/api-client.js", import.meta.url).pathname, () => ({
-  ApiClient: vi.fn(function (this: unknown) {
-    return {
-      sendFeedback: vi.fn().mockResolvedValue({}),
-      getFeedbacks: vi.fn().mockResolvedValue({ feedbacks: [], total: 0 }),
-      resolveFeedback: vi.fn(),
-      deleteFeedback: vi.fn(),
-      deleteAllFeedbacks: vi.fn(),
-    };
-  }),
-  flushRetryQueue: flushRetryQueueMock,
-  queueOutcome: vi.fn(),
-}));
 
 // Mock heavy dependencies to keep tests fast and focused on launcher logic
 // Capture the EventBus so we can emit events for callback wiring tests.
@@ -119,9 +100,9 @@ import { Tooltip } from "../../src/tooltip.js";
 // Helpers
 // ---------------------------------------------------------------------------
 
-function defaultConfig(overrides: Partial<Omit<SitepingHttpConfig, "store">> = {}): SitepingConfig {
+function defaultConfig(overrides: Partial<Omit<SitepingStoreConfig, "store">> = {}): SitepingConfig {
   return {
-    endpoint: "/api/siteping",
+    store: new MemoryStore(),
     projectName: "test-project",
     forceShow: true, // bypass production guard in tests
     ...overrides,
@@ -155,7 +136,7 @@ describe("launch", () => {
       process.env.NODE_ENV = "production";
 
       try {
-        const instance = launch({ endpoint: "/api", projectName: "test" });
+        const instance = launch({ store: new MemoryStore(), projectName: "test" });
 
         // No widget element should be added
         const widget = document.querySelector("siteping-widget");
@@ -201,7 +182,7 @@ describe("launch", () => {
 
       try {
         const onSkip = vi.fn();
-        launch({ endpoint: "/api", projectName: "test", onSkip });
+        launch({ store: new MemoryStore(), projectName: "test", onSkip });
 
         expect(onSkip).toHaveBeenCalledWith("production");
       } finally {
@@ -217,7 +198,7 @@ describe("launch", () => {
       process.env.NODE_ENV = "development";
 
       const onSkip = vi.fn();
-      const instance = launch({ endpoint: "/api", projectName: "test", onSkip });
+      const instance = launch({ store: new MemoryStore(), projectName: "test", onSkip });
       try {
         expect(document.querySelector("siteping-widget")).not.toBeNull();
         expect(onSkip).not.toHaveBeenCalled();
@@ -552,35 +533,16 @@ describe("launch", () => {
   // -------------------------------------------------------------------------
 
   describe("config callbacks", () => {
-    it("wires onOpen callback to bus 'open' event", async () => {
+    it("open() and close() do nothing: this build has no panel", () => {
       const onOpen = vi.fn();
-      const instance = launch(defaultConfig({ onOpen }));
-
-      instance.open();
-
-      // Panel is lazy-loaded — the "open" event fires once the dynamic
-      // import resolves and Panel.open() executes.
-      await vi.waitFor(() => {
-        expect(onOpen).toHaveBeenCalled();
-      });
-
-      instance.destroy();
-    });
-
-    it("wires onClose callback to bus 'close' event", async () => {
       const onClose = vi.fn();
-      const instance = launch(defaultConfig({ onClose }));
+      const instance = launch(defaultConfig({ onOpen, onClose }));
 
       instance.open();
-      // Wait for the lazy-loaded Panel to actually open before closing it —
-      // otherwise close() short-circuits while the import is still in flight.
-      await vi.waitFor(() => {
-        expect(document.querySelector("siteping-widget")?.shadowRoot?.querySelector(".sp-panel--open")).not.toBeNull();
-      });
       instance.close();
 
-      expect(onClose).toHaveBeenCalled();
-
+      expect(onOpen).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
       instance.destroy();
     });
   });
@@ -590,50 +552,10 @@ describe("launch", () => {
   // -------------------------------------------------------------------------
 
   describe("locale", () => {
-    it("defaults to French locale", () => {
-      const instance = launch(defaultConfig());
-
-      const widget = document.querySelector("siteping-widget")!;
-      const shadow = widget.shadowRoot!;
-      const fabBtn = shadow.querySelector<HTMLButtonElement>(".sp-fab")!;
-      // French ARIA label
-      expect(fabBtn.getAttribute("aria-label")).toContain("Siteping");
-
-      instance.destroy();
-    });
-
-    it("accepts a POSIX-style tag (fr_FR): French strings, and a tag Intl date formatting accepts", async () => {
-      // PHP / WordPress hand out `fr_FR`. Intl rejects it with a RangeError
-      // (crashing the panel list and tooltip dates), and the dictionary
-      // lookup used to miss French.
-      const instance = launch(defaultConfig({ locale: "fr_FR" }));
-      expect(vi.mocked(Tooltip).mock.calls.at(-1)?.[1]).toBe("fr-FR");
-      instance.open();
-
-      const shadow = document.querySelector("siteping-widget")!.shadowRoot!;
-      await vi.waitFor(() => {
-        expect(shadow.querySelector('[role="complementary"]')?.getAttribute("aria-label")).toBe(
-          "Panneau de feedback Siteping",
-        );
-      });
-
-      instance.destroy();
-    });
-
-    it("supports English locale", async () => {
-      const instance = launch(defaultConfig({ locale: "en" }));
-      instance.open();
-
-      // Panel is lazy-loaded — wait for it to mount into the shadow root.
-      const widget = document.querySelector("siteping-widget")!;
-      const shadow = widget.shadowRoot!;
-      let panel: HTMLElement | null = null;
-      await vi.waitFor(() => {
-        panel = shadow.querySelector<HTMLElement>('[role="complementary"]');
-        expect(panel).not.toBeNull();
-      });
-      expect(panel!.getAttribute("aria-label")).toBe("Siteping feedback panel");
-
+    it("hands a POSIX-style tag (ko_KR) on as a tag Intl date formatting accepts", () => {
+      // PHP / WordPress hand out `ko_KR`; Intl rejects it with a RangeError.
+      const instance = launch(defaultConfig({ locale: "ko_KR" }));
+      expect(vi.mocked(Tooltip).mock.calls.at(-1)?.[1]).toBe("ko-KR");
       instance.destroy();
     });
   });
@@ -643,7 +565,7 @@ describe("launch", () => {
   // -------------------------------------------------------------------------
 
   describe("config validation guards", () => {
-    it("returns no-op when endpoint is missing", () => {
+    it("returns no-op when store is missing", () => {
       const instance = launch({ projectName: "test", forceShow: true } as SitepingConfig);
 
       const widget = document.querySelector("siteping-widget");
@@ -652,8 +574,11 @@ describe("launch", () => {
       instance.destroy();
     });
 
-    it("returns no-op when endpoint is empty string", () => {
-      const instance = launch(defaultConfig({ endpoint: "" }));
+    it("returns no-op for an HTTP config: this build has no HTTP client", () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const instance = launch({ endpoint: "/api", projectName: "test", forceShow: true });
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("no HTTP client"));
+      error.mockRestore();
 
       const widget = document.querySelector("siteping-widget");
       expect(widget).toBeNull();
@@ -661,7 +586,7 @@ describe("launch", () => {
     });
 
     it("returns no-op when projectName is missing", () => {
-      const instance = launch({ endpoint: "/api", forceShow: true } as SitepingConfig);
+      const instance = launch({ store: new MemoryStore(), forceShow: true } as unknown as SitepingConfig);
 
       const widget = document.querySelector("siteping-widget");
       expect(widget).toBeNull();
@@ -670,14 +595,6 @@ describe("launch", () => {
 
     it("returns no-op when projectName is empty string", () => {
       const instance = launch(defaultConfig({ projectName: "" }));
-
-      const widget = document.querySelector("siteping-widget");
-      expect(widget).toBeNull();
-      instance.destroy();
-    });
-
-    it("returns no-op when endpoint is not a string (number)", () => {
-      const instance = launch(defaultConfig({ endpoint: 42 as unknown as string }));
 
       const widget = document.querySelector("siteping-widget");
       expect(widget).toBeNull();
@@ -732,17 +649,10 @@ describe("launch", () => {
     });
 
     it("renders no FAB, and a marker count change has nothing to update", () => {
-      const instance = launch({ ...defaultConfig(), showFab: false });
+      const instance = launch(defaultConfig());
       const shadow = document.querySelector("siteping-widget")!.shadowRoot!;
       expect(shadow.querySelector(".sp-fab")).toBeNull();
       expect(() => annotatorCapture.bus!.emit("markers:changed", 3)).not.toThrow();
-      instance.destroy();
-    });
-
-    it("keeps the FAB by default", () => {
-      const instance = launch(defaultConfig());
-      const shadow = document.querySelector("siteping-widget")!.shadowRoot!;
-      expect(shadow.querySelector(".sp-fab")).not.toBeNull();
       instance.destroy();
     });
 
@@ -798,8 +708,8 @@ describe("launch", () => {
       el.remove();
     });
 
-    it("showPanel: false never loads the panel, even on open()", async () => {
-      const instance = launch({ ...defaultConfig(), showFab: false, showPanel: false });
+    it("has no panel to load, even on open()", async () => {
+      const instance = launch(defaultConfig());
       const onOpen = vi.fn();
       instance.on("panel:open", onOpen);
       instance.open();
@@ -836,7 +746,7 @@ describe("launch", () => {
       process.env.NODE_ENV = "production";
 
       try {
-        const instance = launch({ endpoint: "/api", projectName: "test" });
+        const instance = launch({ store: new MemoryStore(), projectName: "test" });
 
         const listener = () => {};
         const unsub = instance.on("panel:open", listener);
@@ -954,8 +864,8 @@ describe("launch", () => {
     }
 
     /** Whether `launch(config)` mounts a widget — destroyed either way, so no state leaks. */
-    function mounts(config: Partial<SitepingHttpConfig> = {}): boolean {
-      const instance = launch({ endpoint: "/api", projectName: "test", ...config });
+    function mounts(config: Partial<SitepingStoreConfig> = {}): boolean {
+      const instance = launch({ store: new MemoryStore(), projectName: "test", ...config });
       try {
         return document.querySelector("siteping-widget") !== null;
       } finally {
@@ -1026,28 +936,6 @@ describe("launch", () => {
       expect(widget).not.toBeNull();
       // store.getFeedbacks should be called for initial markers load
       expect(fakeStore.getFeedbacks).toHaveBeenCalled();
-      // The "if (config.endpoint)" branch (line 251) should NOT call flushRetryQueue
-      // (we can't directly check that from this side without exposing the mock)
-
-      instance.destroy();
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // flushRetryQueue rejection (line 254)
-  // -------------------------------------------------------------------------
-
-  describe("flushRetryQueue rejection", () => {
-    it("does not throw when flushRetryQueue rejects on initial load", async () => {
-      flushRetryQueueMock.mockRejectedValueOnce(new Error("Network failure"));
-
-      const instance = launch(defaultConfig());
-      // Wait for the .catch(() => {}) handler to run on the rejection
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Widget should still mount even if flushRetryQueue rejects
-      const widget = document.querySelector("siteping-widget");
-      expect(widget).not.toBeNull();
 
       instance.destroy();
     });

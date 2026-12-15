@@ -49,7 +49,7 @@ describe("Tooltip", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    tooltip = new Tooltip(colors, "fr");
+    tooltip = new Tooltip(colors, "ko");
   });
 
   afterEach(() => {
@@ -101,8 +101,8 @@ describe("Tooltip", () => {
       const el = document.getElementById("sp-tooltip")!;
       const badge = el.querySelector("span");
       expect(badge).not.toBeNull();
-      // French locale: "Bug"
-      expect(badge!.textContent).toContain("Bug");
+      // Korean locale: "버그"
+      expect(badge!.textContent).toContain("버그");
     });
 
     it("renders the localized status chip after the type badge (#302)", () => {
@@ -110,8 +110,8 @@ describe("Tooltip", () => {
       vi.advanceTimersByTime(200);
 
       const [badge, chip] = document.getElementById("sp-tooltip")!.querySelectorAll("span");
-      expect(badge!.textContent).toBe("Bug");
-      expect(chip!.textContent).toBe("Sans suite");
+      expect(badge!.textContent).toBe("버그");
+      expect(chip!.textContent).toBe("처리 안 함");
       // statusWontFix (#5b6778, light theme): its 13% tint behind, its ink
       // (pushed toward the text) on top.
       expect(chip!.style.background).toBe("color-mix(in srgb, rgb(91, 103, 120) 13%, transparent)");
@@ -384,7 +384,7 @@ describe("Tooltip", () => {
       } finally {
         t.destroy();
         // Re-create to satisfy afterEach destroy
-        tooltip = new Tooltip(colors, "fr");
+        tooltip = new Tooltip(colors, "ko");
       }
     });
 

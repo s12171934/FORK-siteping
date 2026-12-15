@@ -39,8 +39,6 @@ const store = {
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 30));
 const widgetHost = () => document.querySelector<HTMLElement>("siteping-widget")!;
-// NODE_ENV=test → the shadow root is open
-const shadowRoot = () => widgetHost().shadowRoot!;
 const popupRoot = () => document.querySelector<HTMLElement>('[role="dialog"][data-siteping-ignore]')!;
 const liveRegion = () => document.querySelector<HTMLElement>('body > [role="status"][aria-live="polite"]')!;
 
@@ -55,8 +53,8 @@ function pressEscape(target: HTMLElement): KeyboardEvent {
   return escapeKeyDown;
 }
 
-async function startAnnotationFromFab(): Promise<HTMLElement> {
-  shadowRoot().querySelector<HTMLButtonElement>('[data-item-id="annotate"]')!.click();
+async function startAnnotation(instance: ReturnType<typeof launch>): Promise<HTMLElement> {
+  instance.startAnnotation();
   await flush();
   return document.querySelector<HTMLElement>('div[role="application"]')!;
 }
@@ -91,7 +89,7 @@ describe("launcher over a host modal", () => {
   it("keeps every body-level widget surface clickable", async () => {
     instance = launch({ store, projectName: "host-modal", forceShow: true });
     await flush();
-    const overlay = await startAnnotationFromFab();
+    const overlay = await startAnnotation(instance);
     const toolbar = document.querySelector<HTMLElement>('div[data-siteping-ignore="true"]:not([role])')!;
 
     for (const surface of [widgetHost(), overlay, toolbar, popupRoot(), document.getElementById("sp-tooltip")!]) {
@@ -143,32 +141,15 @@ describe("launcher over a host modal", () => {
     expect(outsideInteractions).toEqual([]);
   });
 
-  it("hides the Escape that ends an annotation session, not one on an idle FAB", async () => {
+  it("hides the Escape that ends an annotation session", async () => {
     instance = launch({ store, projectName: "host-modal", forceShow: true });
     await flush();
-    const fab = shadowRoot().querySelector<HTMLButtonElement>(".sp-fab")!;
-    fab.focus();
-    expect(pressEscape(fab).defaultPrevented).toBe(false);
 
-    const overlay = await startAnnotationFromFab();
+    const overlay = await startAnnotation(instance);
     expect(document.activeElement).toBe(overlay);
 
     expect(pressEscape(overlay).defaultPrevented).toBe(true);
     expect(overlay.isConnected).toBe(false);
-  });
-
-  it("finds the open FAB menu inside the production closed shadow root", () => {
-    vi.stubEnv("NODE_ENV", "production");
-    const attachShadow = vi.spyOn(Element.prototype, "attachShadow");
-    instance = launch({ store, projectName: "host-modal", forceShow: true });
-    const closedRoot = attachShadow.mock.results[0]?.value as ShadowRoot;
-    expect(closedRoot.mode).toBe("closed");
-    const fab = closedRoot.querySelector<HTMLButtonElement>(".sp-fab")!;
-    fab.click();
-    fab.focus();
-
-    expect(pressEscape(fab).defaultPrevented).toBe(true);
-    expect(fab.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("hides the Escape that closes the comment popup", async () => {

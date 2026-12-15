@@ -420,32 +420,6 @@ export function getStatusColor(status: string, colors: ThemeColors): string {
   }
 }
 
-export function getStatusBgColor(status: string, colors: ThemeColors): string {
-  switch (status) {
-    case "in_progress":
-      return colors.statusInProgressBg;
-    case "resolved":
-      return colors.statusResolvedBg;
-    case "wont_fix":
-      return colors.statusWontFixBg;
-    default:
-      return colors.statusOpenBg;
-  }
-}
-
-export function getTypeBgColor(type: string, colors: ThemeColors): string {
-  switch (type) {
-    case "question":
-      return colors.typeQuestionBg;
-    case "change":
-      return colors.typeChangeBg;
-    case "bug":
-      return colors.typeBugBg;
-    default:
-      return colors.typeOtherBg;
-  }
-}
-
 /**
  * A layered shadow whose hairline ring reads `--sp-hairline`, so the live
  * increased-contrast swap (styles/mobile.ts) firms it up too.

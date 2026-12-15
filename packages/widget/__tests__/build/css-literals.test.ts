@@ -150,7 +150,7 @@ describe("the widget's CSS literals", () => {
         compared++;
       });
     }
-    expect(compared).toBeGreaterThanOrEqual(30);
+    expect(compared).toBeGreaterThanOrEqual(20);
   });
 
   it("keep every line outside a marked literal where it was", () => {

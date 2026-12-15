@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import type { PageScope, SitepingConfig, SitepingHttpConfig } from "@siteping/core";
+import { MemoryStore } from "@siteping/adapter-memory";
+import type { PageScope, SitepingConfig, SitepingStoreConfig } from "@siteping/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockMatchMedia } from "../helpers.js";
 
@@ -13,18 +14,10 @@ mockMatchMedia(false);
 
 const mockGetFeedbacks = vi.fn().mockResolvedValue({ feedbacks: [], total: 0 });
 
-vi.mock(new URL("../../src/api-client.js", import.meta.url).pathname, () => ({
-  ApiClient: vi.fn(function (this: unknown) {
-    return {
-      sendFeedback: vi.fn(),
-      getFeedbacks: mockGetFeedbacks,
-      resolveFeedback: vi.fn(),
-      deleteFeedback: vi.fn(),
-      deleteAllFeedbacks: vi.fn(),
-    };
+vi.mock(new URL("../../src/store-client.js", import.meta.url).pathname, () => ({
+  StoreClient: vi.fn(function (this: unknown) {
+    return { sendFeedback: vi.fn(), getFeedbacks: mockGetFeedbacks };
   }),
-  flushRetryQueue: vi.fn().mockResolvedValue(undefined),
-  queueOutcome: vi.fn(),
 }));
 
 vi.mock(new URL("../../src/annotator.js", import.meta.url).pathname, () => ({
@@ -72,36 +65,15 @@ vi.mock(new URL("../../src/identity.js", import.meta.url).pathname, () => ({
   saveIdentity: vi.fn(),
 }));
 
-// Mock the lazily-imported Panel so the open/closed branch of the navigation
-// watcher is fully deterministic (the real Panel only fetches on open(), but
-// the stub lets us flip `isCurrentlyOpen` at will and assert delegation).
-const mockPanelOpen = vi.fn();
-const mockPanelRefresh = vi.fn().mockResolvedValue(undefined);
-let panelIsOpen = false;
-
-vi.mock(new URL("../../src/panel.js", import.meta.url).pathname, () => ({
-  Panel: vi.fn(function (this: unknown) {
-    return {
-      open: mockPanelOpen,
-      close: vi.fn(),
-      refresh: mockPanelRefresh,
-      destroy: vi.fn(),
-      get isCurrentlyOpen() {
-        return panelIsOpen;
-      },
-    };
-  }),
-}));
-
 import { launch } from "../../src/launcher.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function defaultConfig(overrides: Partial<Omit<SitepingHttpConfig, "store">> = {}): SitepingConfig {
+function defaultConfig(overrides: Partial<Omit<SitepingStoreConfig, "store">> = {}): SitepingConfig {
   return {
-    endpoint: "/api/siteping",
+    store: new MemoryStore(),
     projectName: "test-project",
     forceShow: true,
     ...overrides,
@@ -131,8 +103,6 @@ describe("launcher — SPA navigation watcher", () => {
     for (const el of document.querySelectorAll('[role="status"]')) el.remove();
     vi.clearAllMocks();
     mockGetFeedbacks.mockResolvedValue({ feedbacks: [], total: 0 });
-    mockPanelRefresh.mockResolvedValue(undefined);
-    panelIsOpen = false;
     currentScope = { url: "/page-1", urlPattern: null };
   });
 
@@ -190,34 +160,6 @@ describe("launcher — SPA navigation watcher", () => {
 
     // Give the watcher a chance to (wrongly) fire.
     await new Promise((r) => setTimeout(r, 30));
-    expect(mockGetFeedbacks).not.toHaveBeenCalled();
-
-    instance.destroy();
-  });
-
-  it("delegates to the open panel's refresh() instead of fetching markers itself", async () => {
-    // This is the exact symptom reported: the panel list stays frozen across
-    // SPA navigation because nothing re-runs loadFeedbacks() while it's open.
-    const instance = launch(defaultConfig({ getPageScope: () => currentScope }));
-    await settleInitialLoad();
-
-    // Open the panel so panelInstance exists and reports as open.
-    instance.open();
-    await vi.waitFor(() => {
-      expect(mockPanelOpen).toHaveBeenCalled();
-    });
-    panelIsOpen = true;
-    mockGetFeedbacks.mockClear();
-    mockPanelRefresh.mockClear();
-
-    currentScope = { url: "/page-5", urlPattern: null };
-    window.history.pushState(null, "", "/page-5");
-
-    await vi.waitFor(() => {
-      expect(mockPanelRefresh).toHaveBeenCalledTimes(1);
-    });
-    // When the panel is open it owns the fetch — the launcher must not also
-    // fetch markers (that would race and clobber the panel's render).
     expect(mockGetFeedbacks).not.toHaveBeenCalled();
 
     instance.destroy();

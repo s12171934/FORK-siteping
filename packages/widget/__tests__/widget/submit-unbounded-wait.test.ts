@@ -31,37 +31,14 @@ const base = { projectName: "p", forceShow: true, identity } as const;
 const flush = () => new Promise((r) => setTimeout(r, 30));
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
 const isSending = () => document.querySelector('[role="dialog"] button[aria-busy="true"]') !== null;
-const emptyList = () => Promise.resolve(new Response(JSON.stringify({ feedbacks: [], total: 0 }), { status: 200 }));
-/** Mock fetch: GET lists nothing, POST is delegated. */
-const stubFetch = (post: (init: RequestInit) => Promise<Response>) =>
-  vi.stubGlobal(
-    "fetch",
-    vi.fn((_url: string, init: RequestInit) => (init.method === "POST" ? post(init) : emptyList())),
-  );
-const onAbort = (init: RequestInit, fn: () => void) => init.signal?.addEventListener("abort", fn);
-/** Headers arrive with `status`, then the body stalls — erroring on abort, like real fetch. */
-const stalledBody = (init: RequestInit, status: number) =>
-  new Response(
-    new ReadableStream({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode('{"id":'));
-        onAbort(init, () => controller.error(new DOMException("aborted", "AbortError")));
-      },
-    }),
-    { status, headers: { "Content-Type": "application/json" } },
-  );
 
 let instance: ReturnType<typeof launch> | undefined;
 
-/** Draw a rectangle through the FAB, fill the form, click Send. Fake timers start at Send. */
+/** Start an annotation, draw a rectangle, fill the form, click Send. Fake timers start at Send. */
 async function drawAndSend(config: SitepingConfig) {
   instance = launch(config);
   await flush();
-  // NODE_ENV=test → the shadow root is open
-  document
-    .querySelector("siteping-widget")!
-    .shadowRoot!.querySelector<HTMLButtonElement>('[data-item-id="annotate"]')!
-    .click();
+  instance.startAnnotation();
   await flush();
   const overlay = document.querySelector<HTMLElement>('div[role="application"]')!;
   overlay.dispatchEvent(new MouseEvent("mousedown", { clientX: 100, clientY: 100, bubbles: true }));
@@ -106,41 +83,8 @@ describe("a send that never settles", () => {
     document.body.innerHTML = "";
   });
 
-  it("HTTP control, stall before the headers: the popup restores after the retry budget", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0.5); // zero backoff jitter
-    stubFetch(
-      (init) => new Promise((_, reject) => onAbort(init, () => reject(new DOMException("aborted", "AbortError")))),
-    );
-    const onError = vi.fn();
-    await drawAndSend({ ...base, endpoint: "/api/siteping", onError });
-
-    expect(await secondsUntilRestored(120)).toBe(47); // 4 x 10 s + 1 + 2 + 4 s backoff
-    expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: "NETWORK", retryable: true });
-  });
-
   it.each<[string, number, () => SitepingConfig]>([
     ["(a) store mode, createFeedback never settles", 30, () => ({ ...base, store: neverStore })],
-    [
-      "(b) HTTP, 201 headers arrive, then the body stalls",
-      10,
-      () => {
-        stubFetch((init) => Promise.resolve(stalledBody(init, 201)));
-        return { ...base, endpoint: "/api/siteping" };
-      },
-    ],
-    [
-      "(c) HTTP, the async headers factory never settles",
-      10,
-      () => {
-        stubFetch(() => Promise.resolve(new Response("{}", { status: 201 })));
-        // Resolves for the launch-time GET; hangs for the POST, which runs while the popup is busy.
-        return {
-          ...base,
-          endpoint: "/api/siteping",
-          headers: () => (isSending() ? new Promise(() => {}) : Promise.resolve({})),
-        };
-      },
-    ],
   ])("%s: the popup restores at the bound and onError gets a retryable error", async (_name, bound, makeConfig) => {
     const onError = vi.fn();
     await drawAndSend({ ...makeConfig(), onError } as SitepingConfig);
@@ -148,15 +92,5 @@ describe("a send that never settles", () => {
     expect(await secondsUntilRestored(120), "seconds until the popup restores").toBe(bound);
     expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(SitepingError);
     expect(onError.mock.calls[0]?.[0]).toMatchObject({ retryable: true });
-  });
-
-  it("(d) HTTP, 400 headers arrive, then the body stalls: the popup restores with the validation error", async () => {
-    stubFetch((init) => Promise.resolve(stalledBody(init, 400)));
-    const onError = vi.fn();
-    await drawAndSend({ ...base, endpoint: "/api/siteping", onError });
-
-    expect(await secondsUntilRestored(120), "seconds until the popup restores").toBe(10);
-    // The status is known: still the server's verdict (not retryable), only the detail is lost.
-    expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: "VALIDATION", retryable: false });
   });
 });

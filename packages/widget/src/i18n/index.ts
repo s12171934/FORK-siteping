@@ -5,24 +5,24 @@ import type { TFunction, TranslationKey, Translations } from "./types.js";
 export type { TFunction, TranslationKey, Translations } from "./types.js";
 export { interpolate };
 
-// `en` is bundled synchronously as the immediate fallback — every other
-// locale is a static import() thunk, so the bundler emits one chunk per
-// locale and only the resolved one ships over the network when
-// `loadLocale()` is called.
-//
-// The loader map is typed against core's BUILTIN_LOCALES: adding a locale
-// code there is a compile error here until the dictionary + loader exist.
+// `en` is bundled synchronously as the immediate fallback, `ko` is the one
+// other dictionary this build ships (a static import() thunk, so the ESM
+// build emits it as its own chunk). The other built-in codes of core's
+// BUILTIN_LOCALES read English: the loader map stays typed against that list,
+// so it keeps compiling when core grows a locale.
 import { en } from "./en.js";
 
+const english = (): Promise<Translations> => Promise.resolve(en);
+
 const i18n = createI18n<Translations>(en, {
-  de: () => import("./de.js").then((m) => m.de),
-  es: () => import("./es.js").then((m) => m.es),
-  fr: () => import("./fr.js").then((m) => m.fr),
-  it: () => import("./it.js").then((m) => m.it),
-  ja: () => import("./ja.js").then((m) => m.ja),
+  de: english,
+  es: english,
+  fr: english,
+  it: english,
+  ja: english,
   ko: () => import("./ko.js").then((m) => m.ko),
-  pt: () => import("./pt.js").then((m) => m.pt),
-  ru: () => import("./ru.js").then((m) => m.ru),
+  pt: english,
+  ru: english,
 });
 
 /**

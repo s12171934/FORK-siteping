@@ -23,6 +23,10 @@ function placeholdersOf(template: string): string[] {
   return [...new Set([...template.matchAll(/\{(\w+)\}/g)].map(([, name]) => name as string))].sort();
 }
 
+// This build ships `en` (the fallback) and `ko`; every other built-in code of
+// core's BUILTIN_LOCALES reads English.
+const ENGLISH_ONLY = NON_EN_LOCALES.filter((locale) => locale !== "ko");
+
 // ---------------------------------------------------------------------------
 // loadLocale — every built-in resolves to a complete dictionary
 // ---------------------------------------------------------------------------
@@ -32,6 +36,10 @@ describe("loadLocale", () => {
     const dict = await loadLocale(locale);
     expect(dict).not.toBeNull();
     expect(Object.keys(dict ?? {}).sort()).toEqual(EN_KEYS);
+  });
+
+  it.each(ENGLISH_ONLY)("resolves %s to the English dictionary in this build", async (locale) => {
+    expect(await loadLocale(locale)).toEqual(en);
   });
 
   it("returns the English dictionary as-is", async () => {
@@ -59,73 +67,48 @@ describe("createT", () => {
   it.each(NON_EN_LOCALES)("resolves the language prefix of a full BCP-47 tag (%s-XX)", async (locale) => {
     const dict = await loadLocale(locale);
     const t = createT(`${locale}-XX`);
-    expect(t("panel.close")).toBe(dict?.["panel.close"]);
+    expect(t("popup.submit")).toBe(dict?.["popup.submit"]);
   });
 
   it("returns English translations for 'en'", () => {
     const t = createT("en");
-    expect(t("panel.title")).toBe("Feedback");
-    expect(t("panel.close")).toBe("Close panel");
     expect(t("popup.submit")).toBe("Send");
+    expect(t("popup.cancel")).toBe("Cancel");
   });
 
-  // Spot check on the primary non-English audience locale — the loops above
-  // guarantee structure, this one guards the actual French wording.
-  it("returns French translations for 'fr'", () => {
-    const t = createT("fr");
-    expect(t("panel.title")).toBe("Feedbacks");
-    expect(t("panel.close")).toBe("Fermer le panneau");
-    expect(t("popup.submit")).toBe("Envoyer");
-  });
-
-  // The identity modal requires an email: the Japanese label must not call it
-  // optional (メールアドレス（任意）), as the catalog's first version did.
-  it("returns Japanese translations for 'ja', with a required email label", () => {
-    const t = createT("ja");
-    expect(t("panel.close")).toBe("パネルを閉じる");
-    expect(t("identity.emailLabel")).toBe("メールアドレス");
-  });
-
-  // The 400px panel header fits フィードバック and its two actions, and the
-  // 180px export menu its items, on one line only while the labels stay short:
-  // Japanese breaks between any two characters, so エクスポート wrapped
-  // mid-word (エクスポー/ト) in both places.
-  it("keeps the Japanese panel header actions and export menu items short", () => {
-    const t = createT("ja");
-    expect(t("panel.deleteAll")).toBe("全削除");
-    expect(t("export.label")).toBe("出力");
-    expect(t("export.csv")).toBe("CSV で出力");
-    expect(t("export.json")).toBe("JSON で出力");
-  });
-
-  // Browsers break Hangul between any two syllables too: the 180px export
-  // menu wrapped JSON으로 내보내기 mid-word (JSON으로 내보내/기).
-  it("keeps the Korean export menu items short", () => {
+  // Spot check on the locale this build is for — the loops above guarantee
+  // structure, this one guards the actual Korean wording.
+  it("returns Korean translations for 'ko'", () => {
     const t = createT("ko");
-    expect(t("export.csv")).toBe("CSV 내보내기");
-    expect(t("export.json")).toBe("JSON 내보내기");
+    expect(t("popup.submit")).toBe("보내기");
+    expect(t("popup.cancel")).toBe("취소");
+    expect(t("identity.emailLabel")).toBe("이메일");
+  });
+
+  it("reads English for a built-in locale this build does not ship", () => {
+    expect(createT("fr")("popup.submit")).toBe("Send");
   });
 
   it("is case-insensitive on the locale prefix", () => {
-    expect(createT("EN")("panel.close")).toBe("Close panel");
-    expect(createT("FR-FR")("panel.close")).toBe("Fermer le panneau");
+    expect(createT("EN")("popup.submit")).toBe("Send");
+    expect(createT("KO-KR")("popup.submit")).toBe("보내기");
   });
 
   it("falls back to English for an unknown locale, with a warning", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(createT("zz")("panel.close")).toBe("Close panel");
+    expect(createT("zz")("popup.submit")).toBe("Send");
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
   });
 
   it("falls back to English for an empty locale string", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(createT("")("panel.close")).toBe("Close panel");
+    expect(createT("")("popup.submit")).toBe("Send");
     warn.mockRestore();
   });
 
   it("returns the key itself for a missing translation key", () => {
-    const t = createT("fr") as (key: string) => string;
+    const t = createT("ko") as (key: string) => string;
     expect(t("nonexistent.key")).toBe("nonexistent.key");
   });
 });
@@ -136,26 +119,26 @@ describe("createT", () => {
 
 describe("registerLocale", () => {
   it("makes a custom locale available to createT", () => {
-    registerLocale("xx", { ...en, "panel.close": "CLOSE IT" });
-    expect(createT("xx")("panel.close")).toBe("CLOSE IT");
+    registerLocale("xx", { ...en, "popup.submit": "SEND IT" });
+    expect(createT("xx")("popup.submit")).toBe("SEND IT");
   });
 
   it("falls back to English per key for a partial dictionary", () => {
-    registerLocale("yy", { "panel.close": "Somente isto" });
+    registerLocale("yy", { "popup.submit": "Somente isto" });
     const t = createT("yy");
-    expect(t("panel.close")).toBe("Somente isto");
-    expect(t("popup.submit")).toBe(en["popup.submit"]);
+    expect(t("popup.submit")).toBe("Somente isto");
+    expect(t("popup.cancel")).toBe(en["popup.cancel"]);
   });
 
   // The registry is a module singleton (and setup-i18n.ts has loaded every
   // built-in): the overridden key is one no other test in this file asserts
-  // on in French.
+  // on in Korean.
   it("overrides one key of a built-in locale and keeps the rest of it (#303)", async () => {
-    registerLocale("fr", { "fab.annotate": "Commenter" });
-    const t = createT("fr");
-    expect(t("fab.annotate")).toBe("Commenter");
-    expect(t("popup.submit")).toBe("Envoyer");
-    expect((await loadLocale("fr"))?.["fab.annotate"]).toBe("Commenter");
+    registerLocale("ko", { "fab.annotate": "댓글 달기" });
+    const t = createT("ko");
+    expect(t("fab.annotate")).toBe("댓글 달기");
+    expect(t("popup.submit")).toBe("보내기");
+    expect((await loadLocale("ko"))?.["fab.annotate"]).toBe("댓글 달기");
   });
 });
 
@@ -202,11 +185,11 @@ describe("getTypeLabel", () => {
   });
 
   it("returns localized labels", () => {
-    const t = createT("fr");
-    expect(getTypeLabel("question", t)).toBe("Question");
-    expect(getTypeLabel("change", t)).toBe("Changement");
-    expect(getTypeLabel("bug", t)).toBe("Bug");
-    expect(getTypeLabel("other", t)).toBe("Autre");
+    const t = createT("ko");
+    expect(getTypeLabel("question", t)).toBe("질문");
+    expect(getTypeLabel("change", t)).toBe("수정 요청");
+    expect(getTypeLabel("bug", t)).toBe("버그");
+    expect(getTypeLabel("other", t)).toBe("기타");
   });
 
   it("returns the raw type string for an unknown type", () => {

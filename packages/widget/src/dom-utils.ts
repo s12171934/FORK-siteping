@@ -53,74 +53,12 @@ export function setText(element: HTMLElement | SVGElement, text: string): void {
 }
 
 /**
- * Call `onOutside` for every click outside `container` until the returned
- * disposer runs. Arm it once `container` sits in its shadow tree.
- *
- * A document listener alone cannot tell: it sees a click inside the widget's
- * shadow tree retargeted to the host, and composedPath() hides a closed
- * tree's nodes from it. So the tree's own root judges clicks inside it (the
- * target is the real element there) and the document handles the rest of
- * the page.
- */
-export function onClickOutside(container: HTMLElement, onOutside: () => void): () => void {
-  const root = container.getRootNode();
-  const host = root instanceof ShadowRoot ? root.host : null;
-  const inTree = (e: Event) => {
-    if (!container.contains(e.target as Node)) onOutside();
-  };
-  const onPage = (e: Event) => {
-    if (e.target !== host) onOutside();
-  };
-  root.addEventListener("click", inTree, true);
-  if (host) document.addEventListener("click", onPage, true);
-  return () => {
-    root.removeEventListener("click", inTree, true);
-    if (host) document.removeEventListener("click", onPage, true);
-  };
-}
-
-/**
  * Hide or show an element. `hidden` alone loses to a class that sets
  * `display`, and the panel's focus trap reads `style.display`.
  */
 export function setHidden(element: HTMLElement, hidden: boolean): void {
   element.hidden = hidden;
   element.style.display = hidden ? "none" : "";
-}
-
-/**
- * Take a closed layer out of the tab order and the accessibility tree, or
- * put it back. Layers that animate out (a transform, an opacity fade) stay
- * rendered while closed, so without `inert` Tab still walks into them.
- */
-export function setInert(element: HTMLElement, inert: boolean): void {
-  element.toggleAttribute("inert", inert);
-}
-
-/** Whether focus — in this element's own tree, shadow roots included — sits inside it. */
-export function hasFocusWithin(element: HTMLElement): boolean {
-  const root = element.getRootNode() as Document | ShadowRoot;
-  const active = root.activeElement;
-  return active !== null && element.contains(active);
-}
-
-/**
- * Replace a button's children with a small spinner and disable it.
- * Returns a `restore` callback that swaps the original content back and
- * re-enables the button. Used by every async button (delete, resolve, …)
- * to surface in-flight state without owning per-button state itself.
- *
- * Lives in dom-utils rather than panel-internal because both Panel and
- * BulkActions need identical behaviour.
- */
-export function setButtonLoading(btn: HTMLButtonElement): () => void {
-  const snapshot = Array.from(btn.childNodes).map((n) => n.cloneNode(true));
-  btn.disabled = true;
-  btn.replaceChildren(el("div", { class: "sp-spinner sp-spinner--sm" }));
-  return () => {
-    btn.replaceChildren(...snapshot);
-    btn.disabled = false;
-  };
 }
 
 /**

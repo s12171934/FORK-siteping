@@ -1,13 +1,7 @@
 // @vitest-environment jsdom
 
 import { MemoryStore } from "@siteping/adapter-memory";
-import type {
-  CommentResponse,
-  FeedbackPayload,
-  FeedbackResponse,
-  SitepingConfig,
-  SitepingHttpConfig,
-} from "@siteping/core";
+import type { FeedbackPayload, FeedbackResponse, SitepingConfig, SitepingStoreConfig } from "@siteping/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockMatchMedia, mockVisualViewport } from "../helpers.js";
 
@@ -20,24 +14,11 @@ mockMatchMedia(false);
 
 const mockSendFeedback = vi.fn<(payload: FeedbackPayload) => Promise<FeedbackResponse>>();
 const mockGetFeedbacks = vi.fn().mockResolvedValue({ feedbacks: [], total: 0 });
-const mockAddComment = vi.fn();
-const mockQueueOutcome = vi.fn<(error: unknown) => boolean | undefined>();
 
-vi.mock(new URL("../../src/api-client.js", import.meta.url).pathname, () => ({
-  queueOutcome: (error: unknown) => mockQueueOutcome(error),
-  ApiClient: vi.fn(function (this: unknown) {
-    return {
-      sendFeedback: mockSendFeedback,
-      getFeedbacks: mockGetFeedbacks,
-      resolveFeedback: vi.fn(),
-      deleteFeedback: vi.fn(),
-      deleteAllFeedbacks: vi.fn(),
-      addComment: mockAddComment,
-    };
+vi.mock(new URL("../../src/store-client.js", import.meta.url).pathname, () => ({
+  StoreClient: vi.fn(function (this: unknown) {
+    return { sendFeedback: mockSendFeedback, getFeedbacks: mockGetFeedbacks };
   }),
-  flushRetryQueue: vi.fn().mockResolvedValue(undefined),
-  // StoreClient's bound on a store write (store-mode tests)
-  withTimeout: (promise: Promise<unknown>) => promise,
 }));
 
 // Capture the EventBus instance that launch() creates so we can emit events on it.
@@ -116,18 +97,16 @@ vi.mock(new URL("../../src/identity.js", import.meta.url).pathname, () => ({
   saveIdentity: (...args: unknown[]) => mockSaveIdentity(...args),
 }));
 
-import { ApiClient, flushRetryQueue } from "../../src/api-client.js";
 import * as i18n from "../../src/i18n/index.js";
 import { launch } from "../../src/launcher.js";
-import { ownFeedback } from "../../src/own-feedback.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function defaultConfig(overrides: Partial<Omit<SitepingHttpConfig, "store">> = {}): SitepingConfig {
+function defaultConfig(overrides: Partial<Omit<SitepingStoreConfig, "store">> = {}): SitepingConfig {
   return {
-    endpoint: "/api/siteping",
+    store: new MemoryStore(),
     projectName: "test-project",
     forceShow: true,
     ...overrides,
@@ -199,7 +178,6 @@ describe("launcher — annotation:complete integration", () => {
     }
     capturedBus = null;
     vi.clearAllMocks();
-    mockQueueOutcome.mockReset();
     mockGetIdentity.mockReturnValue({ name: "Test User", email: "test@example.com" });
     mockMarkersFocusFeedback.mockReturnValue(false);
     // Reset any test-set URL — jsdom keeps it across cases otherwise.
@@ -364,27 +342,8 @@ describe("launcher — annotation:complete integration", () => {
       expect(liveRegion().textContent).toBe("Feedback sent successfully");
     });
 
-    it("closes the popup and says the feedback is saved when the failed send was queued", async () => {
+    it("keeps the popup and reports the failure when the send fails", async () => {
       mockSendFeedback.mockRejectedValue(new Error("Failed to send feedback: network"));
-      mockQueueOutcome.mockReturnValue(true);
-      const onError = vi.fn();
-      instance = launch(defaultConfig({ onError }));
-      const order: string[] = [];
-      capturedBus!.on("feedback:queued", () => order.push("queued"));
-      capturedBus!.on("feedback:error", () => order.push("error"));
-
-      await submit();
-
-      // Queued first: the annotator settles the popup as on success before the error.
-      expect(order).toEqual(["queued", "error"]);
-      expect(onError).toHaveBeenCalledOnce();
-      expect(toast().textContent).toBe("Saved on this device. It will be sent on your next visit.");
-      expect(toast().classList.contains("sp-toast--error")).toBe(false);
-    });
-
-    it("keeps the popup and reports the failure when the failed send could not be queued either", async () => {
-      mockSendFeedback.mockRejectedValue(new Error("Failed to send feedback: network"));
-      mockQueueOutcome.mockReturnValue(false);
       const queued = vi.fn();
       instance = launch(defaultConfig());
       capturedBus!.on("feedback:queued", queued);
@@ -399,7 +358,6 @@ describe("launcher — annotation:complete integration", () => {
     it("shows the send error for a final rejection, and hides it on a tap or after a while", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       mockSendFeedback.mockRejectedValue(new Error("Failed to send feedback: 400"));
-      mockQueueOutcome.mockReturnValue(undefined);
       instance = launch(defaultConfig());
 
       await submit();
@@ -725,47 +683,6 @@ describe("launcher — annotation:complete integration", () => {
       });
 
       instance.destroy();
-    });
-
-    it("opens the matched feedback's detail view, where its thread is (#381)", async () => {
-      // The launcher imports the panel lazily — the same module instance.
-      const { Panel } = await import("../../src/panel.js");
-      const open = vi.spyOn(Panel.prototype, "open").mockResolvedValue();
-      const show = vi.spyOn(Panel.prototype, "showFeedback").mockImplementation(() => {});
-      mockGetFeedbacks.mockResolvedValueOnce({ feedbacks: [makeFeedbackResponse({ id: "fb-deep-5" })], total: 1 });
-      mockMarkersFocusFeedback.mockReturnValueOnce(true);
-      window.history.replaceState(null, "", "/?siteping=fb-deep-5");
-
-      const instance = launch(defaultConfig({ deepLink: true }));
-
-      try {
-        await vi.waitFor(() => expect(show).toHaveBeenCalledWith("fb-deep-5"));
-        expect(open).toHaveBeenCalledOnce();
-        expect(open.mock.invocationCallOrder[0]).toBeLessThan(show.mock.invocationCallOrder[0] ?? 0);
-      } finally {
-        instance.destroy();
-        open.mockRestore();
-        show.mockRestore();
-      }
-    });
-
-    it("leaves the panel closed when the deep link matches no visible feedback", async () => {
-      const { Panel } = await import("../../src/panel.js");
-      const open = vi.spyOn(Panel.prototype, "open").mockResolvedValue();
-      mockGetFeedbacks.mockResolvedValueOnce({ feedbacks: [makeFeedbackResponse({ id: "fb-deep-6" })], total: 1 });
-      mockMarkersFocusFeedback.mockReturnValueOnce(false);
-      window.history.replaceState(null, "", "/?siteping=elsewhere");
-
-      const instance = launch(defaultConfig({ deepLink: true }));
-
-      try {
-        await vi.waitFor(() => expect(mockMarkersFocusFeedback).toHaveBeenCalledWith("elsewhere"));
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        expect(open).not.toHaveBeenCalled();
-      } finally {
-        instance.destroy();
-        open.mockRestore();
-      }
     });
   });
 
@@ -1358,33 +1275,6 @@ describe("launcher — annotation:complete integration", () => {
   });
 
   // -------------------------------------------------------------------------
-  // Diagnostics snapshot
-  // -------------------------------------------------------------------------
-
-  describe("captureDiagnostics", () => {
-    it("submits a snapshot within the server caps even when larger buffer sizes are configured", async () => {
-      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-      mockSendFeedback.mockResolvedValue(makeFeedbackResponse());
-      try {
-        const instance = launch(defaultConfig({ captureDiagnostics: { maxConsoleEntries: 200, network: false } }));
-        for (let i = 0; i < 300; i++) console.log(`log-${i}`);
-
-        capturedBus!.emit("annotation:complete", makeAnnotationCompleteData());
-        await vi.waitFor(() => {
-          expect(mockSendFeedback).toHaveBeenCalledOnce();
-        });
-
-        // adapter-prisma: `diagnostics.console` max 50 — more is a 400.
-        const payload = mockSendFeedback.mock.calls[0]![0];
-        expect(payload.diagnostics?.console).toHaveLength(50);
-        instance.destroy();
-      } finally {
-        logSpy.mockRestore();
-      }
-    });
-  });
-
-  // -------------------------------------------------------------------------
   // Double init guard
   // -------------------------------------------------------------------------
 
@@ -1400,53 +1290,6 @@ describe("launcher — annotation:complete integration", () => {
       expect(document.querySelectorAll("siteping-widget")).toHaveLength(1);
       instance2.destroy();
       expect(document.querySelector("siteping-widget")).toBeNull();
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // FAB unread-feedback badge wire-up
-  // -------------------------------------------------------------------------
-
-  describe("FAB unread badge", () => {
-    function getBadge(): HTMLElement | null {
-      const widget = document.querySelector("siteping-widget");
-      return widget!.shadowRoot!.querySelector<HTMLElement>(".sp-fab-badge");
-    }
-
-    it("renders the badge with the open count emitted via markers:changed", () => {
-      const instance = launch(defaultConfig());
-      expect(capturedBus).not.toBeNull();
-      expect(getBadge()).toBeNull();
-
-      capturedBus!.emit("markers:changed", 3);
-
-      const badge = getBadge();
-      expect(badge).not.toBeNull();
-      expect(badge!.textContent).toBe("3");
-
-      instance.destroy();
-    });
-
-    it("removes the badge when the open count drops to 0", () => {
-      const instance = launch(defaultConfig());
-      capturedBus!.emit("markers:changed", 2);
-      expect(getBadge()).not.toBeNull();
-
-      capturedBus!.emit("markers:changed", 0);
-
-      expect(getBadge()).toBeNull();
-
-      instance.destroy();
-    });
-
-    it("formats counts above 99 as '99+'", () => {
-      const instance = launch(defaultConfig());
-
-      capturedBus!.emit("markers:changed", 150);
-
-      expect(getBadge()!.textContent).toBe("99+");
-
-      instance.destroy();
     });
   });
 
@@ -1547,7 +1390,7 @@ describe("launcher — annotation:complete integration", () => {
 
     it("does NOT add a marker when the response.url falls outside the current scope", async () => {
       // The server may persist a feedback the widget submitted, but the
-      // panel.refresh() that follows could resolve to a different page (race
+      // marker refresh that follows could resolve to a different page (race
       // with SPA navigation). The launcher compares response.url to scope.url
       // and skips out-of-scope feedbacks so the user doesn't see a phantom
       // marker for content they're no longer on.
@@ -1651,31 +1494,6 @@ describe("launcher — annotation:complete integration", () => {
       });
 
       instance.destroy();
-    });
-
-    it.each([
-      ["with", vi.fn()],
-      ["without", undefined],
-    ])("logs panel action failures %s onError and never emits them on feedback:error", (_, onError) => {
-      // A host bug in onAction has no widget UI to surface it: the console
-      // always shows it, even when onError is set (the React hook always
-      // sets one).
-      const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-      const instance = launch(defaultConfig(onError ? { onError } : {}));
-      try {
-        const publicFeedbackError = vi.fn();
-        instance.on("feedback:error", publicFeedbackError);
-
-        const error = new Error("ticket creation failed");
-        capturedBus!.emit("panel:action-error", error);
-
-        expect(consoleError).toHaveBeenCalledExactlyOnceWith("[siteping] Panel action failed:", error);
-        if (onError) expect(onError).toHaveBeenCalledExactlyOnceWith(error);
-        expect(publicFeedbackError).not.toHaveBeenCalled();
-      } finally {
-        instance.destroy();
-        consoleError.mockRestore();
-      }
     });
 
     it("non-Error rejections from sendFeedback are wrapped into Error instances", async () => {
@@ -1827,23 +1645,12 @@ describe("launcher — annotation:complete integration", () => {
   // -------------------------------------------------------------------------
 
   describe("locale dictionary loading", () => {
-    it("re-localizes the FAB once the German chunk lands", async () => {
-      const instance = launch(defaultConfig({ locale: "de" }));
+    it("re-localizes the annotator once the Korean chunk lands", async () => {
+      const instance = launch(defaultConfig({ locale: "ko" }));
 
-      const widget = document.querySelector("siteping-widget")!;
-      const shadow = widget.shadowRoot!;
-      const fabBtn = shadow.querySelector<HTMLButtonElement>(".sp-fab")!;
-
-      // Wait for the German chunk to resolve and refreshLabels to run.
       await vi.waitFor(() => {
-        expect(fabBtn.getAttribute("aria-label")).toBe("Siteping — Feedback-Menü");
         expect(mockAnnotatorRefreshLabels).toHaveBeenCalled();
       });
-
-      // Radial item labels are German too
-      const chatItem = shadow.querySelector<HTMLButtonElement>('[data-item-id="chat"]')!;
-      expect(chatItem.getAttribute("aria-label")).toBe("Seitenleiste anzeigen");
-      expect(chatItem.querySelector(".sp-radial-label")?.textContent).toBe("Seitenleiste anzeigen");
 
       instance.destroy();
     });
@@ -1874,14 +1681,14 @@ describe("launcher — annotation:complete integration", () => {
       });
 
       try {
-        const instance = launch(defaultConfig({ locale: "de" }));
+        const instance = launch(defaultConfig({ locale: "ko" }));
 
         // Markers render despite the rejected locale chunk — the `.catch`
         // kept `localeReady` resolved so `Promise.all` settled.
         await vi.waitFor(() => {
           expect(mockMarkersRender).toHaveBeenCalled();
         });
-        expect(loadLocaleSpy).toHaveBeenCalledWith("de");
+        expect(loadLocaleSpy).toHaveBeenCalledWith("ko");
 
         // `refreshLabels()` running after a failed load is a no-op — `t` just
         // keeps returning the English fallback. It must not throw.
@@ -1898,7 +1705,7 @@ describe("launcher — annotation:complete integration", () => {
     it("does not refresh labels when destroy() runs before the locale chunk resolves", async () => {
       // The `localeReady.then(...)` block is guarded by `destroyed`. If the
       // widget is torn down while the chunk is still in flight, neither
-      // `fab.refreshLabels()` nor `annotator.refreshLabels()` should run.
+      // `annotator.refreshLabels()` should run.
       let resolveLocale!: () => void;
       const loadLocaleSpy = vi.spyOn(i18n, "loadLocale").mockReturnValue(
         new Promise((resolve) => {
@@ -1907,7 +1714,7 @@ describe("launcher — annotation:complete integration", () => {
       );
 
       try {
-        const instance = launch(defaultConfig({ locale: "de" }));
+        const instance = launch(defaultConfig({ locale: "ko" }));
 
         // Destroy before the locale promise settles.
         instance.destroy();
@@ -1916,7 +1723,7 @@ describe("launcher — annotation:complete integration", () => {
         // the refresh block.
         resolveLocale();
         await vi.waitFor(() => {
-          expect(loadLocaleSpy).toHaveBeenCalledWith("de");
+          expect(loadLocaleSpy).toHaveBeenCalledWith("ko");
         });
         await Promise.resolve();
         await Promise.resolve();
@@ -1928,308 +1735,11 @@ describe("launcher — annotation:complete integration", () => {
     });
   });
 
-  // -------------------------------------------------------------------------
-  // auth config wiring — apiKey/headers flow into ApiClient + flushRetryQueue
-  // -------------------------------------------------------------------------
-
-  describe("auth config wiring", () => {
-    it("passes apiKey and headers from config to ApiClient and flushRetryQueue", () => {
-      const headers = { "X-Team": "acme" };
-      const instance = launch(defaultConfig({ apiKey: "widget-key", headers }));
-
-      expect(vi.mocked(ApiClient)).toHaveBeenCalledWith("/api/siteping", "test-project", {
-        apiKey: "widget-key",
-        headers,
-      });
-      expect(vi.mocked(flushRetryQueue)).toHaveBeenCalledWith(
-        "/api/siteping",
-        { name: "Test User", email: "test@example.com" },
-        { apiKey: "widget-key", headers },
-      );
-
-      instance.destroy();
-    });
-
-    it("passes an empty auth object when no auth is configured", () => {
-      const instance = launch(defaultConfig());
-
-      expect(vi.mocked(ApiClient)).toHaveBeenCalledWith("/api/siteping", "test-project", {
-        apiKey: undefined,
-        headers: undefined,
-      });
-
-      instance.destroy();
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // "Mine" filter — the feedback sent from this browser
-  // -------------------------------------------------------------------------
-
-  describe("feedback sent from this browser ('Mine' filter)", () => {
-    const shadow = () => document.querySelector("siteping-widget")!.shadowRoot!;
-    const cardIds = () => [...shadow().querySelectorAll<HTMLElement>(".sp-card")].map((c) => c.dataset.feedbackId);
-
-    beforeEach(() => {
-      localStorage.clear();
-    });
-
-    afterEach(() => {
-      mockGetFeedbacks.mockResolvedValue({ feedbacks: [], total: 0 });
-    });
-
-    it("remembers a sent feedback's id for the project and endpoint, and forgets deleted ones", async () => {
-      mockSendFeedback.mockResolvedValue(makeFeedbackResponse({ id: "fb-mine" }));
-      const instance = launch(defaultConfig());
-      const own = ownFeedback("test-project", "/api/siteping");
-
-      capturedBus!.emit("annotation:complete", makeAnnotationCompleteData());
-      await vi.waitFor(() => expect([...own.ids()]).toEqual(["fb-mine"]));
-
-      capturedBus!.emit("feedback:deleted", "fb-mine");
-      expect(own.ids().size).toBe(0);
-
-      own.add("fb-other");
-      capturedBus!.emit("feedback:all-deleted");
-      expect(own.ids().size).toBe(0);
-
-      instance.destroy();
-    });
-
-    it("remembers the store's record in store mode", async () => {
-      const store = new MemoryStore();
-      const instance = launch({ store, projectName: "test-project", forceShow: true });
-
-      capturedBus!.emit("annotation:complete", makeAnnotationCompleteData());
-
-      await vi.waitFor(() => expect(ownFeedback("test-project").ids().size).toBe(1));
-      const { feedbacks } = await store.getFeedbacks({ projectName: "test-project" });
-      expect([...ownFeedback("test-project").ids()]).toEqual([feedbacks[0]?.id]);
-
-      instance.destroy();
-    });
-
-    it("hands them to the panel, whose 'Mine' toggle lists only this browser's feedback", async () => {
-      mockSendFeedback.mockResolvedValue(makeFeedbackResponse({ id: "fb-mine" }));
-      mockGetFeedbacks.mockResolvedValue({
-        feedbacks: [makeFeedbackResponse({ id: "fb-theirs" }), makeFeedbackResponse({ id: "fb-mine" })],
-        total: 2,
-      });
-      const instance = launch(defaultConfig());
-      capturedBus!.emit("annotation:complete", makeAnnotationCompleteData());
-      await vi.waitFor(() => expect(mockSendFeedback).toHaveBeenCalledOnce());
-
-      instance.open();
-      await vi.waitFor(() => expect(cardIds()).toHaveLength(2));
-      shadow().querySelector<HTMLButtonElement>(".sp-mine-toggle")!.click();
-
-      await vi.waitFor(() => expect(cardIds()).toEqual(["fb-mine"]));
-
-      instance.destroy();
-    });
-  });
-
-  describe("discussion thread", () => {
-    const reply: CommentResponse = {
-      id: "c-1",
-      feedbackId: "fb-1",
-      body: "16 px, please",
-      authorName: "Host User",
-      authorEmail: "host@example.com",
-      authorRole: "client",
-      createdAt: new Date().toISOString(),
-    };
-
-    /** Open the panel on one feedback whose server takes replies, then its detail view. */
-    async function openThread(instance: ReturnType<typeof launch>): Promise<ShadowRoot> {
-      mockGetFeedbacks.mockResolvedValue({
-        feedbacks: [makeFeedbackResponse({ id: "fb-1" })],
-        total: 1,
-        capabilities: { comments: true },
-      });
-      instance.open();
-      const shadow = document.querySelector("siteping-widget")!.shadowRoot!;
-      await vi.waitFor(() => expect(shadow.querySelector('[data-feedback-id="fb-1"]')).not.toBeNull());
-      shadow.querySelector<HTMLElement>('[data-feedback-id="fb-1"]')!.click();
-      shadow.querySelector<HTMLTextAreaElement>(".sp-detail textarea")!.value = "16 px, please";
-      const send = shadow.querySelector<HTMLButtonElement>(".sp-thread-foot button")!;
-      send.focus(); // as a real click does
-      send.click();
-      return shadow;
-    }
-
-    it("posts under the host's identity and reports the reply on onCommentAdded and comment:added", async () => {
-      mockAddComment.mockResolvedValue(reply);
-      const onCommentAdded = vi.fn();
-      const listener = vi.fn();
-      const instance = launch(
-        defaultConfig({ identity: { name: "Host User", email: "host@example.com" }, onCommentAdded }),
-      );
-      instance.on("comment:added", listener);
-
-      await openThread(instance);
-
-      await vi.waitFor(() => expect(listener).toHaveBeenCalledWith(reply));
-      expect(onCommentAdded).toHaveBeenCalledWith(reply);
-      expect(mockAddComment).toHaveBeenCalledWith(
-        "fb-1",
-        expect.objectContaining({ authorName: "Host User", authorEmail: "host@example.com", authorRole: "client" }),
-      );
-      expect(mockGetIdentity).not.toHaveBeenCalled();
-
-      instance.destroy();
-    });
-
-    it("asks who is replying when nobody is known, posts as the answer and remembers it", async () => {
-      mockGetIdentity.mockReturnValue(null);
-      mockAddComment.mockResolvedValue(reply);
-      const instance = launch(defaultConfig());
-
-      const shadow = await openThread(instance);
-      let modal: HTMLElement | null = null;
-      await vi.waitFor(() => {
-        modal = shadow.querySelector<HTMLElement>('[aria-labelledby^="sp-identity-title-"]');
-        expect(modal).not.toBeNull();
-      });
-      const [name, email] = modal!.querySelectorAll<HTMLInputElement>("input");
-      name!.value = "Alice";
-      email!.value = "alice@example.com";
-      [...modal!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Continue")!.click();
-
-      await vi.waitFor(() =>
-        expect(mockAddComment).toHaveBeenCalledWith(
-          "fb-1",
-          expect.objectContaining({ authorName: "Alice", authorEmail: "alice@example.com" }),
-        ),
-      );
-      expect(mockSaveIdentity).toHaveBeenCalledWith({ name: "Alice", email: "alice@example.com" });
-
-      instance.destroy();
-    });
-
-    it("asks who is replying when nobody is known, and a dismissed prompt sends and reports nothing", async () => {
-      mockGetIdentity.mockReturnValue(null);
-      const onError = vi.fn();
-      const instance = launch(defaultConfig({ onError }));
-
-      const shadow = await openThread(instance);
-      let cancel: HTMLButtonElement | undefined;
-      await vi.waitFor(() => {
-        cancel = [...shadow.querySelectorAll<HTMLButtonElement>('[aria-modal="true"] button')].find(
-          (b) => b.textContent === "Cancel",
-        );
-        expect(cancel).toBeDefined();
-      });
-      cancel!.click();
-
-      await vi.waitFor(() => expect(shadow.querySelector('[aria-labelledby^="sp-identity-title-"]')).toBeNull());
-      // The prompt hands the focus back to Send, which a send leaves enabled.
-      expect(shadow.activeElement).toBe(shadow.querySelector(".sp-thread-foot button"));
-      expect(mockAddComment).not.toHaveBeenCalled();
-      expect(onError).not.toHaveBeenCalled();
-      expect(shadow.querySelector<HTMLTextAreaElement>(".sp-detail textarea")!.value).toBe("16 px, please");
-      expect(mockSaveIdentity).not.toHaveBeenCalled();
-
-      instance.destroy();
-    });
-
-    it("leaves the shadow host in place: moving it would scroll the detail view back to the top", async () => {
-      mockGetIdentity.mockReturnValue(null);
-      const instance = launch(defaultConfig());
-      const host = document.querySelector("siteping-widget")!;
-      const next = host.nextSibling;
-      expect(next).not.toBeNull();
-
-      const shadow = await openThread(instance);
-      await vi.waitFor(() => expect(shadow.querySelector('[aria-labelledby^="sp-identity-title-"]')).not.toBeNull());
-
-      expect(host.nextSibling).toBe(next);
-
-      instance.destroy();
-    });
-
-    it("dismissing the prompt with Escape closes only the prompt: the detail view and the draft stay", async () => {
-      mockGetIdentity.mockReturnValue(null);
-      const instance = launch(defaultConfig());
-
-      const shadow = await openThread(instance);
-      const prompt = '[aria-labelledby^="sp-identity-title-"]';
-      let name: HTMLInputElement | null = null;
-      await vi.waitFor(() => {
-        name = shadow.querySelector<HTMLInputElement>(`${prompt} input`);
-        expect(name).not.toBeNull();
-      });
-      name!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
-
-      await vi.waitFor(() => expect(shadow.querySelector(prompt)).toBeNull());
-      expect(shadow.querySelector(".sp-detail")!.classList.contains("sp-detail--visible")).toBe(true);
-      expect(shadow.querySelector<HTMLTextAreaElement>(".sp-detail textarea")!.value).toBe("16 px, please");
-      expect(mockAddComment).not.toHaveBeenCalled();
-
-      instance.destroy();
-    });
-  });
-
-  describe("readOnly", () => {
-    async function openCard(instance: ReturnType<typeof launch>): Promise<HTMLElement> {
-      mockGetFeedbacks.mockResolvedValue({ feedbacks: [makeFeedbackResponse({ id: "fb-1" })], total: 1 });
-      instance.open();
-      const shadow = document.querySelector("siteping-widget")!.shadowRoot!;
-      await vi.waitFor(() => expect(shadow.querySelector('[data-feedback-id="fb-1"]')).not.toBeNull());
-      return shadow.querySelector<HTMLElement>('[data-feedback-id="fb-1"]')!;
-    }
-
-    it("reaches the panel: its cards offer no resolve or delete", async () => {
-      const instance = launch(defaultConfig({ readOnly: true }));
-
-      const card = await openCard(instance);
-
-      expect(card.querySelector(".sp-btn-resolve")).toBeNull();
-      expect(card.querySelector(".sp-btn-delete")).toBeNull();
-      instance.destroy();
-    });
-
-    it("defaults to off", async () => {
-      const instance = launch(defaultConfig());
-
-      const card = await openCard(instance);
-
-      expect(card.querySelector(".sp-btn-resolve")).not.toBeNull();
-      expect(card.querySelector(".sp-btn-delete")).not.toBeNull();
-      instance.destroy();
-    });
-  });
-
-  describe("defaultPanelScope", () => {
-    let instance: ReturnType<typeof launch> | undefined;
-    afterEach(() => instance?.destroy());
-
-    /** Launches the widget, opens the panel, and returns its list's first query (the launcher's marker queries carry no `page`). */
-    async function openListQuery(config: SitepingConfig): Promise<Record<string, unknown>> {
-      instance = launch(config);
-      instance.open();
-      let query: Record<string, unknown> | undefined;
-      await vi.waitFor(() => {
-        query = mockGetFeedbacks.mock.calls.map((call) => call[1]).find((options) => options?.page === 1);
-        expect(query).toBeDefined();
-      });
-      return query!;
-    }
-
-    it("reaches the panel: its list opens on every page's feedback", async () => {
-      expect(await openListQuery(defaultConfig({ defaultPanelScope: "all" }))).not.toHaveProperty("url");
-    });
-
-    it("defaults to the current page", async () => {
-      expect(await openListQuery(defaultConfig())).toHaveProperty("url", window.location.pathname);
-    });
-  });
-
   describe("showClosedMarkers", () => {
     const pageOpen = makeFeedbackResponse({ id: "fb-open", status: "open", url: "/here" });
     const pageDone = makeFeedbackResponse({ id: "fb-done", status: "resolved", url: "/here" });
     const pageDropped = makeFeedbackResponse({ id: "fb-dropped", status: "wont_fix", url: "/here" });
-    const config = (overrides: Partial<Omit<SitepingHttpConfig, "store">> = {}) =>
+    const config = (overrides: Partial<Omit<SitepingStoreConfig, "store">> = {}) =>
       defaultConfig({ getPageScope: () => ({ url: "/here", urlPattern: null }), ...overrides });
     const lastMarkerRender = () => mockMarkersRender.mock.calls.at(-1)?.[0];
     let instance: ReturnType<typeof launch> | undefined;
@@ -2262,7 +1772,7 @@ describe("launcher — annotation:complete integration", () => {
       });
     });
 
-    it("false holds for a refresh with the panel closed, and without URL scoping", async () => {
+    it("false holds for a refresh, and without URL scoping", async () => {
       instance = launch(config({ showClosedMarkers: false, scopeAnnotationsByUrl: false }));
       await vi.waitFor(() => expect(lastMarkerRender()).toEqual([pageOpen]));
       mockGetFeedbacks.mockClear();
@@ -2272,19 +1782,6 @@ describe("launcher — annotation:complete integration", () => {
 
       await vi.waitFor(() => expect(lastMarkerRender()).toEqual([pageOpen]));
       expect(mockGetFeedbacks).toHaveBeenCalledWith("test-project", { limit: 20, statuses: ["open", "in_progress"] });
-    });
-
-    it("false reaches the panel: its All list keeps the closed feedback, the markers do not", async () => {
-      instance = launch(config({ showClosedMarkers: false }));
-      await vi.waitFor(() => expect(lastMarkerRender()).toEqual([pageOpen]));
-      mockMarkersRender.mockClear();
-
-      instance.open();
-
-      const shadow = document.querySelector("siteping-widget")!.shadowRoot!;
-      await vi.waitFor(() => expect(shadow.querySelectorAll(".sp-card")).toHaveLength(3));
-      await vi.waitFor(() => expect(mockMarkersRender).toHaveBeenCalled());
-      expect(lastMarkerRender()).toEqual([pageOpen]);
     });
   });
 });
