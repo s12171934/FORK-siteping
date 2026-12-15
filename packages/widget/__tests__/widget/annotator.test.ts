@@ -2146,3 +2146,95 @@ describe("Annotator.restyle (an auto theme following the OS)", () => {
     expect(Popup).toHaveBeenCalledTimes(2);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Element inspector (devtools-style hover highlight)
+// ---------------------------------------------------------------------------
+
+describe("Annotator with inspectOnHover", () => {
+  let annotator: Annotator;
+  let bus: EventBus<WidgetEvents>;
+  let target: HTMLElement;
+  const origRAF = window.requestAnimationFrame;
+  const origFromPoint = document.elementFromPoint;
+
+  /** The inspector host: the ignored, pointer-transparent child of the overlay. */
+  function inspectorHost(): HTMLElement | null {
+    return findOverlay()?.querySelector<HTMLElement>('div[aria-hidden="true"][data-siteping-ignore]') ?? null;
+  }
+
+  beforeEach(() => {
+    popupMocks.nextResult = { type: "bug", message: "Test message" };
+    popupMocks.keepShowPending = false;
+    popupMocks.isOpenState = false;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    };
+    target = document.createElement("button");
+    target.textContent = "Buy";
+    target.getBoundingClientRect = () => new DOMRect(10, 10, 100, 40);
+    document.body.appendChild(target);
+    document.elementFromPoint = () => target;
+    vi.mocked(generateAnchor).mockClear();
+    bus = new EventBus<WidgetEvents>();
+    annotator = new Annotator(colors, bus, t, false, undefined, true);
+  });
+
+  afterEach(() => {
+    annotator.destroy();
+    window.requestAnimationFrame = origRAF;
+    document.elementFromPoint = origFromPoint;
+    target.remove();
+  });
+
+  it("highlights the element under the pointer, and removes the highlight when the session ends", () => {
+    bus.emit("annotation:start");
+    const host = inspectorHost()!;
+    expect(host).not.toBeNull();
+    expect(host.style.display).toBe("none");
+
+    findOverlay()!.dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 30, bubbles: true }));
+    expect(host.style.display).toBe("block");
+
+    annotator.cancel();
+    expect(findOverlay()).toBeNull();
+    expect(host.isConnected).toBe(false);
+  });
+
+  it("hides the highlight while a rectangle is dragged out", () => {
+    bus.emit("annotation:start");
+    const overlay = findOverlay()!;
+    overlay.dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 30, bubbles: true }));
+    overlay.dispatchEvent(new MouseEvent("mousedown", { clientX: 30, clientY: 30, bubbles: true }));
+    overlay.dispatchEvent(new MouseEvent("mousemove", { clientX: 130, clientY: 90, bubbles: true }));
+    expect(inspectorHost()!.style.display).toBe("none");
+  });
+
+  it("a click comments on exactly the highlighted element", async () => {
+    bus.emit("annotation:start");
+    const overlay = findOverlay()!;
+    overlay.dispatchEvent(new MouseEvent("mousemove", { clientX: 30, clientY: 30, bubbles: true }));
+    overlay.dispatchEvent(new MouseEvent("mousedown", { clientX: 30, clientY: 30, bubbles: true }));
+    overlay.dispatchEvent(new MouseEvent("mouseup", { clientX: 31, clientY: 30, bubbles: true }));
+    await vi.waitFor(() => expect(generateAnchor).toHaveBeenCalledWith(target));
+  });
+
+  it("reports the session through active, and cancel() is a no-op when idle", () => {
+    expect(annotator.active).toBe(false);
+    expect(() => annotator.cancel()).not.toThrow();
+    bus.emit("annotation:start");
+    expect(annotator.active).toBe(true);
+  });
+
+  it("draws no highlight without the option", () => {
+    const plain = new Annotator(colors, new EventBus<WidgetEvents>(), t);
+    annotator.destroy();
+    const plainBus = new EventBus<WidgetEvents>();
+    const other = new Annotator(colors, plainBus, t);
+    plainBus.emit("annotation:start");
+    expect(inspectorHost()).toBeNull();
+    other.destroy();
+    plain.destroy();
+  });
+});

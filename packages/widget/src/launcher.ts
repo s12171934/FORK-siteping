@@ -85,6 +85,9 @@ function skippedInstance(): SitepingInstance {
     close: noop,
     refresh: () => Promise.resolve(),
     focusFeedback: () => false,
+    startAnnotation: () => false,
+    cancelAnnotation: noop,
+    setMarkersVisible: noop,
     on: () => noop,
     off: noop,
   };
@@ -429,13 +432,14 @@ export function launch(config: SitepingConfig): SitepingInstance {
   const markers = new MarkerManager(colors, tooltip, bus, t, liveRegion, { strictAnchorKey: config.strictAnchorKey });
 
   // Components inside Shadow DOM
-  const fab = new Fab(shadow, config, bus, t);
+  // `showFab: false` — the host drives the widget through the instance methods.
+  const fab = config.showFab === false ? null : new Fab(shadow, config, bus, t);
 
   // Keep the FAB unread-count badge in sync with the visible markers. Marker
   // mutations (initial render, addFeedback after submit, panel-driven resolve /
   // delete / bulk-delete via re-render) all emit `markers:changed`, so a single
   // listener covers every path that can change the open count.
-  bus.on("markers:changed", (openCount) => fab.updateBadge(openCount));
+  bus.on("markers:changed", (openCount) => fab?.updateBadge(openCount));
 
   // Lazy-load Panel on first use (FAB click, instance.open, etc.) to keep the
   // initial bundle small. Panel + sub-modules are ~14 KB gzip on their own.
@@ -525,8 +529,13 @@ export function launch(config: SitepingConfig): SitepingInstance {
     }
   });
 
-  const annotator = new Annotator(colors, bus, t, config.enableScreenshot ?? false, () =>
-    focusTracker.getLastPageFocus(),
+  const annotator = new Annotator(
+    colors,
+    bus,
+    t,
+    config.enableScreenshot ?? false,
+    () => focusTracker.getLastPageFocus(),
+    config.elementInspector ?? false,
   );
 
   let onContextMenu: ((e: MouseEvent) => void) | null = null;
@@ -578,7 +587,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
   if (locale !== "en") {
     localeReady.then(() => {
       if (destroyed) return;
-      fab.refreshLabels();
+      fab?.refreshLabels();
       annotator.refreshLabels();
     });
   }
@@ -878,7 +887,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
       focusTracker.destroy();
       unsubAnnotation();
       unsubToggle();
-      fab.destroy();
+      fab?.destroy();
       panelInstance?.destroy();
       annotator.destroy();
       markers.destroy();
@@ -921,6 +930,13 @@ export function launch(config: SitepingConfig): SitepingInstance {
     },
     // Public API must never reject onto the host — swallow the promise.
     refresh: () => doRefresh().catch(() => {}),
+    startAnnotation: () => {
+      if (annotator.active) return false;
+      bus.emit("annotation:start");
+      return true;
+    },
+    cancelAnnotation: () => annotator.cancel(),
+    setMarkersVisible: (visible: boolean) => bus.emit("annotations:toggle", visible),
   };
 
   // Reference counting (#366): every launch() returns its own handle over the
@@ -951,6 +967,13 @@ export function launch(config: SitepingConfig): SitepingInstance {
       },
       refresh: () => (live ? self.refresh() : Promise.resolve()),
       focusFeedback: (feedbackId: string) => live && self.focusFeedback(feedbackId),
+      startAnnotation: () => live && self.startAnnotation(),
+      cancelAnnotation: () => {
+        if (live) self.cancelAnnotation();
+      },
+      setMarkersVisible: (visible: boolean) => {
+        if (live) self.setMarkersVisible(visible);
+      },
       // Once released, the handle's bus no longer receives events.
       on: <K extends keyof SitepingPublicEvents>(event: K, listener: SitepingPublicEventListener<K>) =>
         publicBus.on(event, listener),

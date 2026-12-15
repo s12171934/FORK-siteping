@@ -49,7 +49,9 @@ vi.mock(new URL("../../src/api-client.js", import.meta.url).pathname, () => ({
 const annotatorCapture: {
   bus: { emit: (event: string, ...args: unknown[]) => void } | null;
   startInstantAnnotation: ReturnType<typeof vi.fn>;
-} = { bus: null, startInstantAnnotation: vi.fn().mockResolvedValue(undefined) };
+  cancel: ReturnType<typeof vi.fn>;
+  active: boolean;
+} = { bus: null, startInstantAnnotation: vi.fn().mockResolvedValue(undefined), cancel: vi.fn(), active: false };
 
 vi.mock(new URL("../../src/annotator.js", import.meta.url).pathname, () => ({
   Annotator: vi.fn(function (
@@ -67,6 +69,10 @@ vi.mock(new URL("../../src/annotator.js", import.meta.url).pathname, () => ({
       refreshLabels: vi.fn(),
       startInstantAnnotation: annotatorCapture.startInstantAnnotation,
       isBusy: false,
+      cancel: annotatorCapture.cancel,
+      get active() {
+        return annotatorCapture.active;
+      },
     };
   }),
 }));
@@ -710,6 +716,70 @@ describe("launch", () => {
   // Skipped instance API surface (no-op methods + on/off)
   // -------------------------------------------------------------------------
 
+  describe("host controls (showFab: false)", () => {
+    afterEach(() => {
+      annotatorCapture.active = false;
+      annotatorCapture.cancel.mockClear();
+    });
+
+    it("renders no FAB, and a marker count change has nothing to update", () => {
+      const instance = launch({ ...defaultConfig(), showFab: false });
+      const shadow = document.querySelector("siteping-widget")!.shadowRoot!;
+      expect(shadow.querySelector(".sp-fab")).toBeNull();
+      expect(() => annotatorCapture.bus!.emit("markers:changed", 3)).not.toThrow();
+      instance.destroy();
+    });
+
+    it("keeps the FAB by default", () => {
+      const instance = launch(defaultConfig());
+      const shadow = document.querySelector("siteping-widget")!.shadowRoot!;
+      expect(shadow.querySelector(".sp-fab")).not.toBeNull();
+      instance.destroy();
+    });
+
+    it("startAnnotation() starts a session once, and refuses while one runs", () => {
+      const instance = launch({ ...defaultConfig(), showFab: false });
+      const onStart = vi.fn();
+      instance.on("annotation:start", onStart);
+      expect(instance.startAnnotation()).toBe(true);
+      expect(onStart).toHaveBeenCalledOnce();
+      annotatorCapture.active = true;
+      expect(instance.startAnnotation()).toBe(false);
+      expect(onStart).toHaveBeenCalledOnce();
+      instance.destroy();
+    });
+
+    it("cancelAnnotation() ends the session through the annotator", () => {
+      const instance = launch({ ...defaultConfig(), showFab: false });
+      instance.cancelAnnotation();
+      expect(annotatorCapture.cancel).toHaveBeenCalledOnce();
+      instance.destroy();
+    });
+
+    it("setMarkersVisible() drives the same toggle as the menu's eye item", () => {
+      const instance = launch({ ...defaultConfig(), showFab: false });
+      const toggles: unknown[] = [];
+      (annotatorCapture.bus as unknown as { on: (e: string, l: (v: unknown) => void) => void }).on(
+        "annotations:toggle",
+        (v) => toggles.push(v),
+      );
+      instance.setMarkersVisible(false);
+      instance.setMarkersVisible(true);
+      expect(toggles).toEqual([false, true]);
+      instance.destroy();
+    });
+
+    it("a released handle's controls do nothing", () => {
+      const a = launch({ ...defaultConfig(), showFab: false });
+      const b = launch({ ...defaultConfig(), showFab: false });
+      a.destroy();
+      expect(a.startAnnotation()).toBe(false);
+      a.cancelAnnotation();
+      expect(annotatorCapture.cancel).not.toHaveBeenCalled();
+      b.destroy();
+    });
+  });
+
   describe("skipped instance API", () => {
     it("on() of skipped instance returns a no-op function", () => {
       const origEnv = process.env.NODE_ENV;
@@ -724,6 +794,9 @@ describe("launch", () => {
 
         // Calling unsub or off should not throw (it's a no-op)
         expect(() => unsub()).not.toThrow();
+        expect(instance.startAnnotation()).toBe(false);
+        expect(() => instance.cancelAnnotation()).not.toThrow();
+        expect(() => instance.setMarkersVisible(false)).not.toThrow();
         expect(() => instance.off("panel:open", listener)).not.toThrow();
       } finally {
         process.env.NODE_ENV = origEnv;

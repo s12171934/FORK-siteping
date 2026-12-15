@@ -219,6 +219,20 @@ export interface SitepingBaseConfig {
    */
   strictAnchorKey?: boolean | undefined;
   /**
+   * Render the floating action button and its menu. Set `false` when the host
+   * drives the widget from its own controls instead — `startAnnotation()`,
+   * `cancelAnnotation()`, `setMarkersVisible()` and `open()` on the instance
+   * cover everything the menu does. Defaults to true.
+   */
+  showFab?: boolean | undefined;
+  /**
+   * While an annotation session runs, highlight the element under the pointer
+   * like a browser devtools element picker: its margin, border and content
+   * boxes and a label with its tag, id, classes, anchor key and size. A click
+   * comments on exactly that element. Defaults to false.
+   */
+  elementInspector?: boolean | undefined;
+  /**
    * Minimum viewport width (px) at or above which the widget renders. Below it,
    * the widget is skipped and `onSkip("mobile")` fires. Defaults to `0`: the
    * widget renders at every width, and phones get a compact layout (bottom
@@ -561,6 +575,19 @@ export interface SitepingInstance {
    * URL query parameter.
    */
   focusFeedback: (feedbackId: string) => boolean;
+  /**
+   * Enter annotation mode, as the menu's "new annotation" item does. Returns
+   * `false` when a session is already running (or the handle is released).
+   * `annotation:start` / `annotation:end` report the session either way.
+   */
+  startAnnotation: () => boolean;
+  /**
+   * End the running annotation session, as Escape does: an open comment form
+   * closes first. Does nothing while a submission is in flight or no session runs.
+   */
+  cancelAnnotation: () => void;
+  /** Show or hide the pins on the page, as the menu's eye item does. */
+  setMarkersVisible: (visible: boolean) => void;
   /** Subscribe to a public widget event */
   on: <K extends keyof SitepingPublicEvents>(event: K, listener: SitepingPublicEventListener<K>) => SitepingUnsubscribe;
   /** Unsubscribe from a public widget event */

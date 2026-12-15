@@ -147,6 +147,7 @@ export interface SitepingIdentity {
 }
 
 export interface SitepingInstance {
+    cancelAnnotation: () => void;
     close: () => void;
     destroy: () => void;
     focusFeedback: (feedbackId: string) => boolean;
@@ -154,6 +155,8 @@ export interface SitepingInstance {
     on: <K extends keyof SitepingPublicEvents>(event: K, listener: SitepingPublicEventListener<K>) => SitepingUnsubscribe;
     open: () => void;
     refresh: () => Promise<void>;
+    setMarkersVisible: (visible: boolean) => void;
+    startAnnotation: () => boolean;
 }
 
 export type SitepingLocale = (string & {}) | BuiltinLocale;
@@ -623,6 +626,7 @@ interface SitepingBaseConfig {
     debug?: boolean | undefined;
     deepLink?: SitepingDeepLinkOptions | boolean | undefined;
     defaultPanelScope?: "all" | "page" | undefined;
+    elementInspector?: boolean | undefined;
     enableRightClickComment?: boolean | undefined;
     enableScreenshot?: boolean | undefined;
     forceShow?: boolean | undefined;
@@ -645,6 +649,7 @@ interface SitepingBaseConfig {
     scopeAnnotationsByUrl?: boolean | undefined;
     showAnnotationsToggle?: boolean | undefined;
     showClosedMarkers?: boolean | undefined;
+    showFab?: boolean | undefined;
     strictAnchorKey?: boolean | undefined;
     theme?: SitepingTheme | undefined;
     watchNavigation?: boolean | undefined;

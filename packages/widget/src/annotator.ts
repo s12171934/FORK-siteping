@@ -6,6 +6,7 @@ import type { EventBus, WidgetEvents } from "./events.js";
 import { deepFocusTarget, isWidgetChrome } from "./focus-tracker.js";
 import { isolateFromHost, registerEscapeLayer } from "./host-isolation.js";
 import type { TFunction } from "./i18n/index.js";
+import { ElementInspector } from "./inspector.js";
 import { Popup } from "./popup.js";
 import { NO_VIEWPORT_INSETS, type ViewportInsets } from "./popup-placement.js";
 import { type AnnotatedScreenshot, captureAnnotatedScreenshot } from "./screenshot.js";
@@ -133,6 +134,11 @@ export class Annotator {
   private keyboardTarget: HTMLElement | null = null;
   private rafId: number | null = null;
   private pendingMoveEvent: MouseEvent | Touch | null = null;
+  /** Devtools-style hover highlight, while a draw-mode session runs with `inspectOnHover`. */
+  private inspector: ElementInspector | null = null;
+  private hoverPoint: { x: number; y: number } | null = null;
+  private hoverRafId: number | null = null;
+  private hoverScheduled = false;
   /**
    * Reject handle for the in-flight `runSubmission` promise, or null when no
    * submission is pending. `destroy()` calls it to settle the promise rather
@@ -151,6 +157,7 @@ export class Annotator {
     private readonly t: TFunction,
     private readonly enableScreenshot: boolean = false,
     private readonly getFallbackTarget?: () => HTMLElement | null,
+    private readonly inspectOnHover: boolean = false,
   ) {
     this.popup = new Popup(colors, t);
 
@@ -352,6 +359,13 @@ export class Annotator {
 
       // Keyboard annotation: Enter selects the captured keyboard target
       this.overlay.addEventListener("keydown", this.onOverlayKeyDown);
+
+      if (this.inspectOnHover) {
+        this.inspector = new ElementInspector();
+        this.inspector.mount(this.overlay);
+        window.addEventListener("scroll", this.onViewportChange, true);
+        window.addEventListener("resize", this.onViewportChange);
+      }
     }
 
     // Allow tab-through so keyboard users can reach underlying elements
@@ -461,6 +475,7 @@ export class Annotator {
       this.rafId = null;
     }
     this.pendingMoveEvent = null;
+    this.stopInspecting();
 
     document.body.style.overflow = this.savedOverflow;
     document.removeEventListener("keydown", this.onKeyDown);
@@ -607,7 +622,72 @@ export class Annotator {
 
   private onMouseMove = (e: MouseEvent): void => {
     this.scheduleRectUpdate(e);
+    this.scheduleHover(e.clientX, e.clientY);
   };
+
+  /**
+   * Hover highlight: once per frame, the element under the last pointer
+   * position — the same `elementAt` the click path annotates, so the element
+   * shown is the element a click comments on. Hidden while a rectangle is
+   * being dragged out or the comment form is open.
+   */
+  private scheduleHover(x: number, y: number): void {
+    if (!this.inspector) return;
+    this.hoverPoint = { x, y };
+    if (this.hoverScheduled) return;
+    this.hoverScheduled = true;
+    const id = requestAnimationFrame(() => {
+      this.hoverScheduled = false;
+      this.hoverRafId = null;
+      this.refreshHover();
+    });
+    if (this.hoverScheduled) this.hoverRafId = id;
+  }
+
+  private refreshHover(): void {
+    const inspector = this.inspector;
+    const point = this.hoverPoint;
+    if (!inspector || !point) return;
+    const dragging =
+      this.isDrawing &&
+      (Math.abs(point.x - this.startX) >= MIN_RECT_SIZE || Math.abs(point.y - this.startY) >= MIN_RECT_SIZE);
+    if (this.popup.isOpen || dragging) {
+      inspector.hide();
+      return;
+    }
+    inspector.show(this.elementAt(point.x, point.y));
+  }
+
+  private onViewportChange = (): void => {
+    if (this.hoverPoint) this.scheduleHover(this.hoverPoint.x, this.hoverPoint.y);
+  };
+
+  private stopInspecting(): void {
+    if (this.hoverRafId !== null) {
+      cancelAnimationFrame(this.hoverRafId);
+      this.hoverRafId = null;
+    }
+    this.hoverScheduled = false;
+    this.hoverPoint = null;
+    if (!this.inspector) return;
+    window.removeEventListener("scroll", this.onViewportChange, true);
+    window.removeEventListener("resize", this.onViewportChange);
+    this.inspector.destroy();
+    this.inspector = null;
+  }
+
+  /** Whether an annotation session (overlay, form or submission) is running. */
+  get active(): boolean {
+    return this.isActive;
+  }
+
+  /**
+   * End the session as the toolbar Cancel and Escape do: closes an open
+   * comment form first, and does nothing while a submission is in flight.
+   */
+  cancel(): void {
+    this.cancelSession();
+  }
 
   private onTouchMove = (e: TouchEvent): void => {
     e.preventDefault();
@@ -681,7 +761,10 @@ export class Annotator {
       this.drawingRect.remove();
       this.drawingRect = null;
       const target = this.elementAt(clientX, clientY);
+      this.inspector?.hide();
       if (target) await this.annotateElement(target, true);
+      // Back from a cancelled form: highlight what is under the pointer again.
+      if (this.isActive) this.refreshHover();
       return;
     }
 
