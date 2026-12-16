@@ -514,7 +514,7 @@ export class Annotator {
    * Comment on a whole element with a full-bounds rect — the keyboard (Enter)
    * path and the click / tap path.
    */
-  private async annotateElement(target: HTMLElement): Promise<void> {
+  private async annotateElement(target: HTMLElement | SVGElement): Promise<void> {
     const bounds = target.getBoundingClientRect();
     if (bounds.width <= 0 || bounds.height <= 0) return;
 
@@ -667,7 +667,7 @@ export class Annotator {
    * form closes, sent or cancelled. False while a session already runs or
    * when the element has no box.
    */
-  async commentOn(target: HTMLElement): Promise<boolean> {
+  async commentOn(target: HTMLElement | SVGElement): Promise<boolean> {
     if (this.isActive || !target.isConnected || isWidgetChrome(target)) return false;
     const box = target.getBoundingClientRect();
     if (box.width <= 0 || box.height <= 0) return false;
@@ -730,13 +730,14 @@ export class Annotator {
    * The page element under a point, seen through the overlay and into open
    * shadow roots like the drag path — null for widget chrome and the page root.
    */
-  private elementAt(x: number, y: number): HTMLElement | null {
+  private elementAt(x: number, y: number): HTMLElement | SVGElement | null {
     if (this.overlay) this.overlay.style.pointerEvents = "none";
     const hit = deepElementFromPoint(x, y);
     if (this.overlay) this.overlay.style.pointerEvents = "auto";
-    // An icon's <path> is no target — take the element hosting the <svg>.
-    const target = hit instanceof SVGElement ? (hit.ownerSVGElement ?? hit).parentElement : hit;
-    return target instanceof HTMLElement &&
+    // The innermost element wins, inside an <svg> too: a <path>, <rect> or
+    // <text> is a target of its own, like any HTML leaf.
+    const target = hit;
+    return (target instanceof HTMLElement || target instanceof SVGElement) &&
       target !== document.body &&
       target !== document.documentElement &&
       !isWidgetChrome(target)

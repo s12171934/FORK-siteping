@@ -736,7 +736,9 @@ export function launch(config: SitepingConfig): SitepingInstance {
       hostInspector.show(element);
     },
     commentOn: (element: Element) =>
-      element instanceof HTMLElement ? annotator.commentOn(element) : Promise.resolve(false),
+      element instanceof HTMLElement || element instanceof SVGElement
+        ? annotator.commentOn(element)
+        : Promise.resolve(false),
   };
 
   // Reference counting (#366): every launch() returns its own handle over the

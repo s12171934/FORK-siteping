@@ -1712,18 +1712,20 @@ describe("Annotator on touch screens", () => {
     expect(overlay.style.pointerEvents).toBe("auto");
   });
 
-  it("a tap on an icon selects the element hosting the SVG", async () => {
+  it("a tap inside an SVG selects the innermost SVG element, not the element hosting the <svg>", async () => {
     const button = pageElement("button");
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
     svg.appendChild(path);
     button.appendChild(svg);
+    path.getBoundingClientRect = () => new DOMRect(20, 610, 16, 16);
     document.elementFromPoint = vi.fn(() => path);
 
     bus.emit("annotation:start");
-    touch(findOverlay()!, { x: 60, y: 620 });
+    touch(findOverlay()!, { x: 28, y: 618 });
 
-    await vi.waitFor(() => expect(generateAnchor).toHaveBeenCalledWith(button));
+    await vi.waitFor(() => expect(generateAnchor).toHaveBeenCalledWith(path));
+    expect(popupMocks.lastRect).toMatchObject({ x: 20, y: 610, width: 16, height: 16 });
   });
 
   it("a tap inside an open shadow root selects the element under the finger, not its host", async () => {

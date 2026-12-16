@@ -703,6 +703,14 @@ describe("launch", () => {
       annotatorCapture.commentOn.mockResolvedValueOnce(true);
       await expect(instance.commentOn(el)).resolves.toBe(true);
       expect(annotatorCapture.commentOn).toHaveBeenCalledWith(el);
+      // An element inside an <svg> is a target too.
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      svg.appendChild(rect);
+      el.appendChild(svg);
+      annotatorCapture.commentOn.mockResolvedValueOnce(true);
+      await expect(instance.commentOn(rect)).resolves.toBe(true);
+      expect(annotatorCapture.commentOn).toHaveBeenLastCalledWith(rect);
       instance.destroy();
       expect(host.isConnected).toBe(false);
       el.remove();
