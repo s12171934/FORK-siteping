@@ -1,25 +1,24 @@
 import { Z_INDEX_MAX } from "./constants.js";
-import { SYSTEM_FONT } from "./styles/theme.js";
+import type { ThemeColors } from "./styles/theme.js";
 
 /**
- * Element highlight in the style of a browser's devtools element picker:
- * the margin, border-box and content boxes of one element, tinted, and a label
- * with its tag, id, classes, anchor key and size.
+ * Element highlight drawn like the selection the comment popup opens on: one
+ * rounded box in the accent color around the element's border box. No margin
+ * or padding tint and no label, so hovering in annotation mode, `inspect()`
+ * from a host, and the box the popup opens on all look the same.
  *
- * Everything lives in a closed shadow root on a fixed, `pointer-events:none`
+ * The box lives in a closed shadow root on a fixed, `pointer-events:none`
  * host, so the page's styles cannot reach it and it never takes a hit test.
  * The host carries `data-siteping-ignore`, which keeps it out of element
- * picking (`isWidgetChrome`) and screenshots.
+ * picking (`isWidgetChrome`).
  */
 export class ElementInspector {
   private readonly host: HTMLElement;
-  private readonly margin: HTMLElement;
-  private readonly border: HTMLElement;
-  private readonly content: HTMLElement;
-  private readonly label: HTMLElement;
+  private readonly box: HTMLElement;
   private target: Element | null = null;
 
-  constructor() {
+  /** `colors` is read on every update, so a theme change repaints the box. */
+  constructor(private readonly colors: Pick<ThemeColors, "accent">) {
     this.host = document.createElement("div");
     this.host.setAttribute("data-siteping-ignore", "true");
     this.host.setAttribute("aria-hidden", "true");
@@ -28,29 +27,10 @@ export class ElementInspector {
     const style = document.createElement("style");
     style.textContent = /* css */ `
       :host{all:initial}
-      div{position:fixed;box-sizing:border-box;pointer-events:none}
-      .m{background:rgba(246,178,107,0.35)}
-      .b{background:rgba(147,196,125,0.4);outline:1px solid rgba(17,107,209,0.9)}
-      .c{background:rgba(111,168,220,0.55)}
-      .l{
-        max-width:min(420px,calc(100vw - 8px));padding:3px 7px;border-radius:4px;
-        background:#1f2329;color:#e8eaed;font:11px/1.4 ${SYSTEM_FONT};
-        white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-        box-shadow:0 2px 8px rgba(0,0,0,0.3)
-      }
-      .t{color:#c58af9}.i{color:#f9ab00}.k{color:#81c995}.s{color:#9aa0a6}
+      div{position:fixed;box-sizing:border-box;pointer-events:none;border-radius:12px}
     `;
-    this.margin = this.box("m");
-    this.border = this.box("b");
-    this.content = this.box("c");
-    this.label = this.box("l");
-    root.append(style, this.margin, this.border, this.content, this.label);
-  }
-
-  private box(className: string): HTMLElement {
-    const div = document.createElement("div");
-    div.className = className;
-    return div;
+    this.box = document.createElement("div");
+    root.append(style, this.box);
   }
 
   /** Attach to `parent` (the annotator overlay, or `document.body`). */
@@ -82,28 +62,15 @@ export class ElementInspector {
       return;
     }
     const r = target.getBoundingClientRect();
-    const cs = getComputedStyle(target);
-    const px = (v: string) => Number.parseFloat(v) || 0;
-    const mt = px(cs.marginTop);
-    const mr = px(cs.marginRight);
-    const mb = px(cs.marginBottom);
-    const ml = px(cs.marginLeft);
-    const pt = px(cs.paddingTop) + px(cs.borderTopWidth);
-    const pr = px(cs.paddingRight) + px(cs.borderRightWidth);
-    const pb = px(cs.paddingBottom) + px(cs.borderBottomWidth);
-    const pl = px(cs.paddingLeft) + px(cs.borderLeftWidth);
-    place(this.margin, r.left - ml, r.top - mt, r.width + ml + mr, r.height + mt + mb);
-    place(this.border, r.left, r.top, r.width, r.height);
-    place(this.content, r.left + pl, r.top + pt, Math.max(0, r.width - pl - pr), Math.max(0, r.height - pt - pb));
-
-    this.label.replaceChildren(...describe(target, r));
-    const labelHeight = 20;
-    const top =
-      r.top - mt - labelHeight - 4 >= 0
-        ? r.top - mt - labelHeight - 4
-        : Math.min(r.bottom + mb + 4, window.innerHeight - labelHeight);
-    this.label.style.left = `${Math.max(4, Math.min(r.left, window.innerWidth - 120))}px`;
-    this.label.style.top = `${Math.max(0, top)}px`;
+    const { accent } = this.colors;
+    const s = this.box.style;
+    s.left = `${r.left}px`;
+    s.top = `${r.top}px`;
+    s.width = `${Math.max(0, r.width)}px`;
+    s.height = `${Math.max(0, r.height)}px`;
+    s.border = `2px solid ${accent}`;
+    s.background = `color-mix(in srgb, ${accent} 10%, transparent)`;
+    s.boxShadow = `0 0 0 4px color-mix(in srgb, ${accent} 16%, transparent), 0 8px 24px rgba(0, 0, 0, 0.08)`;
   }
 
   hide(): void {
@@ -114,30 +81,4 @@ export class ElementInspector {
     this.target = null;
     this.host.remove();
   }
-}
-
-function place(div: HTMLElement, left: number, top: number, width: number, height: number): void {
-  div.style.left = `${left}px`;
-  div.style.top = `${top}px`;
-  div.style.width = `${Math.max(0, width)}px`;
-  div.style.height = `${Math.max(0, height)}px`;
-}
-
-function span(className: string, text: string): HTMLSpanElement {
-  const s = document.createElement("span");
-  s.className = className;
-  s.textContent = text;
-  return s;
-}
-
-/** `tag#id.class.class [key] W × H`, as colored spans. */
-export function describe(target: Element, rect: DOMRect): HTMLSpanElement[] {
-  const parts = [span("t", target.tagName.toLowerCase())];
-  if (target.id) parts.push(span("i", `#${target.id}`));
-  const classes = Array.from(target.classList).slice(0, 4);
-  if (classes.length > 0) parts.push(span("i", `.${classes.join(".")}`));
-  const key = target.getAttribute("data-feedback-anchor");
-  if (key) parts.push(span("k", ` [${key}]`));
-  parts.push(span("s", `  ${Math.round(rect.width)} × ${Math.round(rect.height)}`));
-  return parts;
 }

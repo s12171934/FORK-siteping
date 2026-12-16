@@ -726,7 +726,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
         return;
       }
       if (!hostInspector) {
-        hostInspector = new ElementInspector();
+        hostInspector = new ElementInspector(colors);
         hostInspector.mount(document.body);
       }
       const box = element.getBoundingClientRect();

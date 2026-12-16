@@ -345,7 +345,7 @@ export class Annotator {
       this.overlay.addEventListener("keydown", this.onOverlayKeyDown);
 
       if (this.inspectOnHover) {
-        this.inspector = new ElementInspector();
+        this.inspector = new ElementInspector(this.colors);
         this.inspector.mount(this.overlay);
         window.addEventListener("scroll", this.onViewportChange, true);
         window.addEventListener("resize", this.onViewportChange);
