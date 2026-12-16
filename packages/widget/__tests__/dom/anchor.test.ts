@@ -375,16 +375,16 @@ describe("findAnchorElement — open shadow roots (#177)", () => {
     expect(findAnchorElement(rect)).toBe(host);
   });
 
-  it("finds a semantic anchor on the host from inside its shadow root", () => {
+  it("prefers the innermost element over a semantic anchor on the host", () => {
     const { host, shadow, inner } = openComponent();
     host.setAttribute("data-feedback-anchor", "pricing");
-    // The inner <p> also contains the rect — pass 1 must still prefer the key.
+    // The inner <p> contains the rect — the leaf wins over the keyed host.
     stubBounds(inner, makeDOMRect(0, 0, 400, 400));
     stubBounds(host, makeDOMRect(0, 0, 800, 800));
     stubElementFromPoint(document, () => host);
     stubElementFromPoint(shadow, () => inner);
 
-    expect(findAnchorElement(rect)).toBe(host);
+    expect(findAnchorElement(rect)).toBe(inner);
   });
 
   it("stops at the host when the shadow root hit-tests back to it (slotted content)", () => {

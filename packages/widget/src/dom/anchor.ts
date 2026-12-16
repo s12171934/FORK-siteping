@@ -118,34 +118,24 @@ function containsRect(el: Element, rect: DOMRect): boolean {
 }
 
 /**
- * Find the best DOM element to use as the rect's anchor.
+ * Find the best DOM element to use as the rect's anchor: the innermost one.
  *
  * Priority:
- * 1. Closest ancestor with `data-feedback-anchor` whose bounds contain the rect —
- *    semantic anchors are typically narrow section roots, so anchoring against
- *    them keeps the percentage-based rect stable across viewport changes
- *    instead of stretching to the width of `<main>` or `<body>`.
- * 2. Smallest ancestor that contains the rect (legacy behavior).
- * 3. `document.body` fallback — it may not contain the rect (a short body, its
+ * 1. Smallest ancestor of the element under the rect's center that contains
+ *    the rect — the leaf the reviewer pointed at, never a wider ancestor just
+ *    because it carries `data-feedback-anchor` (that key is still recorded on
+ *    the anchor by `generateAnchor`, so restoring is unchanged).
+ * 2. `document.body` fallback — it may not contain the rect (a short body, its
  *    default margin); the HTTP client clips the rect for the server schema.
  *
- * Both ancestor walks climb out of open shadow roots through their hosts.
+ * The walk climbs out of open shadow roots through their hosts.
  */
 export function findAnchorElement(rect: DOMRect, root: Element = document.documentElement): Element {
   const elementAtCenter = deepElementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
   if (!elementAtCenter || elementAtCenter === root) return document.body;
 
-  // Pass 1 — semantic anchor (host-controlled, most stable)
+  // Smallest ancestor that contains the rect.
   let current: Element | null = elementAtCenter;
-  while (current && current !== document.body) {
-    if (current.hasAttribute(ANCHOR_KEY_ATTR) && containsRect(current, rect)) {
-      return current;
-    }
-    current = parentElementCrossShadow(current);
-  }
-
-  // Pass 2 — original behavior: smallest ancestor that contains the rect
-  current = elementAtCenter;
   while (current && current !== document.body) {
     if (containsRect(current, rect)) return current;
     current = parentElementCrossShadow(current);
